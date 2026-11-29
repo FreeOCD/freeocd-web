@@ -35,6 +35,11 @@ A debugger is a tool that developers place their trust in during the most critic
 
 Visit [freeocd.org](https://freeocd.org) to use the WebDebugger directly in your browser — no build or server setup required.
 
+For a fixed version to host yourself, download the site ZIP and
+`checksums-sha256.txt` from [GitHub Releases](https://github.com/FreeOCD/freeocd-web/releases).
+Check the ZIP against the checksum, extract it, and serve the extracted
+site over HTTPS or on localhost so the browser can use WebUSB.
+
 ### Prerequisites
 
 **For Online Use:**
@@ -282,6 +287,10 @@ tests/                          # Vitest unit tests (npm test)
 vendor/dapjs/                   # DAP.js source (git submodule)
 AI_REVIEW.md                    # Code review checklist for AI/human reviewers
 ```
+
+## Security
+
+Report vulnerabilities privately using [SECURITY.md](SECURITY.md).
 
 ## License
 
