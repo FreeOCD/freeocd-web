@@ -20,6 +20,14 @@ describe('parseIntelHex', () => {
         expect([...result.data]).toEqual([0xAA, 0xFF, 0xFF, 0xBB]);
     });
 
+    it('allows identical overlapping bytes and rejects conflicting bytes with their location', () => {
+        const first = hexRecord(0, 0x10, [1, 0xFF]);
+        const identical = [first, hexRecord(0, 0x11, [0xFF, 2]), EOF_RECORD].join('\n');
+        expect([...parseIntelHex(identical).data]).toEqual([1, 0xFF, 2]);
+        const conflicting = [first, hexRecord(0, 0x11, [2]), EOF_RECORD].join('\n');
+        expect(() => parseIntelHex(conflicting)).toThrow('Conflicting HEX data at line 2, address 0x11');
+    });
+
     it('applies extended linear and segment addresses', () => {
         const linear = parseIntelHex([hexRecord(4, 0, [0x00, 0x01]), hexRecord(0, 0x0100, [7]), EOF_RECORD].join('\n'));
         expect(linear.startAddress).toBe(0x00010100);

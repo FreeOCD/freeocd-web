@@ -23,9 +23,8 @@
  *                            canonical location in freeocd-web; pass a
  *                            different value if embedding this loader in a
  *                            project that stores the file elsewhere.
- * @returns {Promise<Array<{vendorId: number}>>} Filter objects. Empty array on
- *   fetch/parse failure (= "no vendor filter", matching the VS Code extension's
- *   fallback when the JSON cannot be loaded).
+ * @returns {Promise<Array<{vendorId: number}>>} Non-empty list of filter objects.
+ * @throws {Error} If the list cannot be loaded or has no valid vendor IDs.
  */
 export async function loadProbeFilters(basePath = './targets') {
     const url = `${basePath}/probe-filters.json`;
@@ -33,41 +32,23 @@ export async function loadProbeFilters(basePath = './targets') {
     try {
         response = await fetch(url);
     } catch (err) {
-        const reason = err && err.message ? err.message : String(err || 'unknown error');
-        console.warn(
-            `probe-filters.json fetch failed (${url}): ${reason}. ` +
-                'Falling back to no vendor filter.'
-        );
-        return [];
+        throw new Error(`Could not fetch probe filters from ${url}`, { cause: err });
     }
 
     if (!response.ok) {
-        console.warn(
-            `probe-filters.json fetch returned HTTP ${response.status} (${url}). ` +
-                'Falling back to no vendor filter.'
-        );
-        return [];
+        throw new Error(`Probe filters returned HTTP ${response.status} (${url})`);
     }
 
     let data;
     try {
         data = await response.json();
     } catch (err) {
-        const reason = err && err.message ? err.message : String(err || 'unknown error');
-        console.warn(
-            `probe-filters.json is not valid JSON: ${reason}. ` +
-                'Falling back to no vendor filter.'
-        );
-        return [];
+        throw new Error('Probe filters are not valid JSON', { cause: err });
     }
 
     const vendorIds = data && data.vendorIds;
     if (!Array.isArray(vendorIds)) {
-        console.warn(
-            'probe-filters.json is missing a `vendorIds` array. ' +
-                'Falling back to no vendor filter.'
-        );
-        return [];
+        throw new Error('Probe filters are missing a vendorIds array');
     }
 
     const filters = [];
@@ -87,12 +68,15 @@ export async function loadProbeFilters(basePath = './targets') {
             continue;
         }
         const vid = parseInt(vidStr, 16);
-        if (Number.isNaN(vid)) {
+        if (!/^(?:0x)?[0-9a-f]{1,4}$/i.test(vidStr) || vid === 0) {
             console.warn(`Skipping invalid vendor ID in probe-filters.json: ${vidStr}`);
             continue;
         }
         filters.push({ vendorId: vid });
     }
 
+    if (filters.length === 0) {
+        throw new Error('Probe filters contain no valid vendor IDs');
+    }
     return filters;
 }

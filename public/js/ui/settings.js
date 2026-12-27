@@ -4,6 +4,18 @@
 
 import { storage } from '../core/storage.js';
 
+function normalizeScanHex(value, fallback) {
+    return /^(?:0x)?[0-9a-f]{1,8}$/i.test(value) ? parseInt(value, 16).toString(16) : fallback;
+}
+
+export const normalizeRttScanStart = (value) => normalizeScanHex(value, '20000000');
+export const normalizeRttScanRange = (value) => normalizeScanHex(value, '10000');
+
+export function normalizeRttPollingInterval(value) {
+    const interval = Number(value);
+    return Number.isInteger(interval) && interval >= 1 && interval <= 1000 ? String(interval) : '10';
+}
+
 /**
  * Bind form controls to localStorage keys.
  *
@@ -13,10 +25,11 @@ import { storage } from '../core/storage.js';
  *   - key {string} - localStorage key
  *   - kind {'checkbox'|'value'} - Which property to persist
  *   - onChange {function} [optional] - Extra handler run after saving
+ *   - normalize {function} [optional] - Normalize a value before applying or saving it
  *   - restoreOnly {boolean} [optional] - Restore without attaching a listener
  */
 export function bindPersistedSettings(bindings) {
-    for (const { element, key, kind, onChange, restoreOnly } of bindings) {
+    for (const { element, key, kind, onChange, restoreOnly, normalize } of bindings) {
         if (!element) continue;
 
         const stored = storage.get(key);
@@ -24,13 +37,14 @@ export function bindPersistedSettings(bindings) {
             if (kind === 'checkbox') {
                 element.checked = stored === 'true';
             } else {
-                element.value = stored;
+                element.value = normalize ? normalize(stored) : stored;
             }
         }
 
         if (restoreOnly) continue;
 
         element.addEventListener('change', () => {
+            if (normalize) element.value = normalize(element.value);
             storage.set(key, kind === 'checkbox' ? element.checked : element.value);
             if (onChange) onChange();
         });
@@ -47,15 +61,17 @@ export function bindPersistedSettings(bindings) {
 export function bindCollapsible(toggleEl, contentEl, key) {
     if (!toggleEl || !contentEl) return;
 
-    if (storage.get(key) === 'false') {
-        toggleEl.classList.remove('collapsed');
-        contentEl.classList.remove('collapsed');
+    function setCollapsed(collapsed) {
+        toggleEl.classList.toggle('collapsed', collapsed);
+        contentEl.classList.toggle('collapsed', collapsed);
+        toggleEl.setAttribute('aria-expanded', String(!collapsed));
     }
 
+    setCollapsed(storage.get(key) !== 'false');
+
     toggleEl.addEventListener('click', () => {
-        const isCollapsed = toggleEl.classList.contains('collapsed');
-        toggleEl.classList.toggle('collapsed');
-        contentEl.classList.toggle('collapsed');
-        storage.set(key, !isCollapsed);
+        const collapsed = !toggleEl.classList.contains('collapsed');
+        setCollapsed(collapsed);
+        storage.set(key, collapsed);
     });
 }

@@ -48,6 +48,8 @@
             </div>
         </div>
 
+        <p class="warning-box hidden" id="probeFiltersWarning" role="alert">Probe filters could not be loaded. Reload to retry. Connect without filters only if you know the probe is compatible, by enabling the unknown-probe option below.</p>
+
         <!-- Flasher Section -->
         <div class="section" id="flasherSection">
             <h2 class="section-title">⚡ Flasher</h2>
@@ -123,7 +125,7 @@
 
                     <!-- Collapsible Settings -->
                     <div class="collapsible">
-                        <div class="collapsible-header collapsed" id="rttSettingsToggle">
+                        <div class="collapsible-header collapsed" id="rttSettingsToggle" role="button" tabindex="0" aria-expanded="false" aria-controls="rttSettingsContent">
                             <span>⚙️ RTT Settings</span>
                             <span class="collapsible-icon">▼</span>
                         </div>
@@ -154,7 +156,7 @@
 
                 <!-- Collapsible Advanced Debug -->
                 <div class="collapsible">
-                    <div class="collapsible-header collapsed" id="advancedDebugToggle">
+                    <div class="collapsible-header collapsed" id="advancedDebugToggle" role="button" tabindex="0" aria-expanded="false" aria-controls="advancedDebugContent">
                         <span>🔧 Advanced Debug (Experimental)</span>
                         <span class="collapsible-icon">▼</span>
                     </div>

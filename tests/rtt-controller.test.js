@@ -41,13 +41,15 @@ function setup(requestDevice) {
         softReset: vi.fn().mockResolvedValue(undefined),
         halt: vi.fn().mockResolvedValue(undefined),
         resume: vi.fn().mockResolvedValue(undefined),
+        readBytes: vi.fn().mockResolvedValue(Uint8Array.of(1)),
+        writeMem8: vi.fn(),
         getState: vi.fn().mockResolvedValue(4)
     };
     vi.stubGlobal('DAPjs', { WebUSB: class {}, CortexM: class { constructor() { return processor; } } });
     const stateManager = new StateManager();
     const ctx = {
         dom: { rttScanStart: { value: '' }, rttScanRange: { value: '' }, rttPollingInterval: { value: '50' } },
-        targetManager: { getUsbFilters: () => [] },
+        targetManager: { getUsbFilters: () => [{ vendorId: 0x0D28 }] },
         stateManager,
         getSelectDeviceOptions: () => ({}),
         setButtonsEnabled: vi.fn(),
@@ -69,6 +71,48 @@ afterEach(() => {
 });
 
 describe('RTT lifecycle', () => {
+    it('normalizes untrusted polling values again at connect time', async () => {
+        const { controller, ctx } = setup(vi.fn().mockResolvedValue(device));
+        ctx.dom.rttPollingInterval.value = '-1';
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        await connecting;
+        read.mockClear();
+        await vi.advanceTimersByTimeAsync(30);
+        expect(read).toHaveBeenCalledTimes(3);
+        await controller.disconnectRtt();
+    });
+
+    it('never dispatches invalid or overflowing memory requests', async () => {
+        const { controller, ctx, processor } = setup(vi.fn().mockResolvedValue(device));
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        await connecting;
+
+        ctx.dom.memReadLength = { value: '2' };
+        ctx.dom.memWriteData = { value: '01 02' };
+        for (const value of ['', '20000000junk', '-1', '100000000', 'ffffffff']) {
+            ctx.dom.memReadAddress = ctx.dom.memWriteAddress = { value };
+            await controller.readMemory();
+            await controller.writeMemory();
+        }
+        ctx.dom.memReadAddress.value = 'ffffffff';
+        ctx.dom.memReadLength.value = '0';
+        await controller.readMemory();
+        ctx.dom.memWriteData.value = '';
+        await controller.writeMemory();
+        expect(processor.readBytes).not.toHaveBeenCalled();
+        expect(processor.writeMem8).not.toHaveBeenCalled();
+
+        ctx.dom.memReadLength.value = '1';
+        ctx.dom.memWriteData.value = '01';
+        await controller.readMemory();
+        await controller.writeMemory();
+        expect(processor.readBytes).toHaveBeenCalledExactlyOnceWith(0xFFFFFFFF, 1);
+        expect(processor.writeMem8).toHaveBeenCalledExactlyOnceWith(0xFFFFFFFF, 1);
+        await controller.disconnectRtt();
+    });
+
     it('does nothing when disconnected and no session owns the USB device', async () => {
         const requestDevice = vi.fn();
         const { controller } = setup(requestDevice);

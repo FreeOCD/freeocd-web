@@ -53,6 +53,9 @@ export class WebUSBTransport extends TransportInterface {
             throw new Error('WebUSB is not supported in this browser.');
         }
         const skipProbeCheck = !!options.skipProbeCheck;
+        if (!skipProbeCheck && usbFilters.length === 0) {
+            throw new Error('Probe filters unavailable. Reload to retry or explicitly allow an unknown probe.');
+        }
 
         // With skipProbeCheck we pass an empty filters array so that
         // `navigator.usb.requestDevice` lists every attached USB device. Per

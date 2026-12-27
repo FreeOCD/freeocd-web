@@ -19,7 +19,10 @@ import {
     initStepProgressUI,
     renderStepPreview
 } from './ui/step-progress.js';
-import { bindPersistedSettings, bindCollapsible } from './ui/settings.js';
+import {
+    bindPersistedSettings, bindCollapsible,
+    normalizeRttScanStart, normalizeRttScanRange, normalizeRttPollingInterval
+} from './ui/settings.js';
 import { operationLock } from './app/operation-lock.js';
 import { createRttController } from './app/rtt-controller.js';
 import {
@@ -34,9 +37,11 @@ import {
 
 const targetManager = new TargetManager();
 const stateManager = new StateManager();
+const MAX_HEX_FILE_SIZE = 64 * 1024 * 1024;
 let parsedFirmware = null;
 let fileSelectionGeneration = 0;
 let baseDeviceStatus = 'No device connected';
+let probeFiltersAvailable = false;
 
 // =============================================================================
 // DOM References
@@ -56,6 +61,7 @@ const dom = {
     skipProbeCheckCheckbox: document.getElementById('skipProbeCheckCheckbox'),
     skipProbeCheckRow: document.getElementById('skipProbeCheckRow'),
     unknownProbeWarning: document.getElementById('unknownProbeWarning'),
+    probeFiltersWarning: document.getElementById('probeFiltersWarning'),
     autoScrollCheckbox: document.getElementById('autoScrollCheckbox'),
     btnFlash: document.getElementById('btnFlash'),
     btnRecover: document.getElementById('btnRecover'),
@@ -174,24 +180,27 @@ function updateStatus(status, connected = false, busy = false, operationName = n
     } else {
         dom.deviceStatus.textContent = status;
     }
+    dom.deviceStatus.title = dom.deviceStatus.textContent;
 }
 
 function setButtonsEnabled(enabled) {
     const currentLock = operationLock.getCurrentLock();
     const hasTarget = dom.targetSelect.value !== '';
     const hasFirmware = parsedFirmware !== null;
+    const canSelect = canSelectProbe();
 
     // Flash requires both a target and a firmware file.
-    dom.btnFlash.disabled = !enabled || !hasTarget || !hasFirmware || currentLock !== null;
+    dom.btnFlash.disabled = !enabled || !canSelect || !hasTarget || !hasFirmware || currentLock !== null;
     // Recover performs a mass erase and does not consume the firmware file, so
     // it must stay available whenever a recover-capable target is selected.
-    dom.btnRecover.disabled = !enabled || !hasTarget || currentLock !== null;
+    dom.btnRecover.disabled = !enabled || !canSelect || !hasTarget || currentLock !== null;
 
     updateRttButton(currentLock);
 }
 
 function updateRttButton(currentLock) {
     dom.rttConnectBtn.disabled = !WebUSBTransport.isSupported() || rttController.isTransitioning()
+        || (!stateManager.getState().isRttConnected && !canSelectProbe())
         || currentLock === 'FLASH' || currentLock === 'RECOVER';
 }
 
@@ -348,6 +357,16 @@ function onDisclaimerAccept() {
     dom.appTitle.focus();
 }
 
+function onDisclaimerKeyDown(event) {
+    if (dom.disclaimerModal.classList.contains('hidden')) return;
+    if (event.key === 'Tab') {
+        event.preventDefault();
+        dom.btnAgree.focus();
+    } else if (event.key === 'Escape') {
+        event.preventDefault();
+    }
+}
+
 async function onTargetChange() {
     const targetId = dom.targetSelect.value;
     if (!targetId) {
@@ -398,6 +417,10 @@ function onFileChange(event) {
     updateStepPreview();
     setButtonsEnabled(true);
     if (!file) return;
+    if (file.size > MAX_HEX_FILE_SIZE) {
+        log(`HEX file exceeds the ${formatFileSize(MAX_HEX_FILE_SIZE)} size limit`, 'error');
+        return;
+    }
 
     const reader = new FileReader();
     reader.onload = async (e) => {
@@ -442,6 +465,10 @@ function updateUnknownProbeWarning() {
     dom.unknownProbeWarning.classList.toggle('hidden', !enabled);
 }
 
+function canSelectProbe() {
+    return probeFiltersAvailable || getSelectDeviceOptions().skipProbeCheck;
+}
+
 // Build the options object forwarded to `transport.selectDevice()`. Kept in
 // one place so every call site (Flash / Recover / RTT) consistently honors
 // the skip-probe-check checkbox.
@@ -464,12 +491,15 @@ async function init() {
     // Restore + persist UI settings declaratively
     bindPersistedSettings([
         { element: dom.verifyCheckbox, key: 'freeocd_verify', kind: 'checkbox', onChange: updateStepPreview },
-        { element: dom.skipProbeCheckCheckbox, key: 'freeocd_skip_probe_check', kind: 'checkbox', onChange: updateUnknownProbeWarning },
+        { element: dom.skipProbeCheckCheckbox, key: 'freeocd_skip_probe_check', kind: 'checkbox', onChange: () => {
+            updateUnknownProbeWarning();
+            setButtonsEnabled(true);
+        } },
         { element: dom.autoScrollCheckbox, key: 'freeocd_autoscroll', kind: 'checkbox' },
         { element: dom.connectionMethod, key: 'freeocd_connection_method', kind: 'value' },
-        { element: dom.rttScanStart, key: 'freeocd_rtt_scan_start', kind: 'value' },
-        { element: dom.rttScanRange, key: 'freeocd_rtt_scan_range', kind: 'value' },
-        { element: dom.rttPollingInterval, key: 'freeocd_rtt_polling_interval', kind: 'value' },
+        { element: dom.rttScanStart, key: 'freeocd_rtt_scan_start', kind: 'value', normalize: normalizeRttScanStart },
+        { element: dom.rttScanRange, key: 'freeocd_rtt_scan_range', kind: 'value', normalize: normalizeRttScanRange },
+        { element: dom.rttPollingInterval, key: 'freeocd_rtt_polling_interval', kind: 'value', normalize: normalizeRttPollingInterval },
         { element: dom.memReadAddress, key: 'freeocd_mem_read_addr', kind: 'value' },
         { element: dom.memReadLength, key: 'freeocd_mem_read_len', kind: 'value' },
         { element: dom.memWriteAddress, key: 'freeocd_mem_write_addr', kind: 'value' },
@@ -482,9 +512,17 @@ async function init() {
 
     bindCollapsible(dom.rttSettingsToggle, dom.rttSettingsContent, 'freeocd_rtt_settings_collapsed');
     bindCollapsible(dom.advancedDebugToggle, dom.advancedDebugContent, 'freeocd_advanced_debug_collapsed');
+    for (const toggle of [dom.rttSettingsToggle, dom.advancedDebugToggle]) {
+        toggle?.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.preventDefault();
+            if (!event.repeat) toggle.click();
+        });
+    }
 
     // Bind events
     dom.btnAgree.addEventListener('click', onDisclaimerAccept);
+    document.addEventListener('keydown', onDisclaimerKeyDown);
     dom.targetSelect.addEventListener('change', onTargetChange);
     dom.hexFile.addEventListener('change', onFileChange);
     dom.btnFlash.addEventListener('click', flashController.runFlash);
@@ -548,27 +586,31 @@ async function init() {
     // orthogonal to the target MCU and are managed in
     // public/targets/probe-filters.json so that the whole targets/ tree can be
     // shared verbatim with sister projects (e.g. freeocd-vscode-extension).
-    const probeFilters = await loadProbeFilters('./targets');
-    targetManager.setProbeFilters(probeFilters);
-    if (probeFilters.length === 0) {
-        log('No probe filters loaded; WebUSB chooser will show all devices.', 'info');
-    } else {
+    try {
+        const probeFilters = await loadProbeFilters('./targets');
+        targetManager.setProbeFilters(probeFilters);
+        probeFiltersAvailable = true;
         const ids = probeFilters.map(f => '0x' + f.vendorId.toString(16).toUpperCase().padStart(4, '0')).join(', ');
         log(`Probe filters loaded: ${ids}`, 'info');
+    } catch (error) {
+        dom.probeFiltersWarning.classList.remove('hidden');
+        log(`Probe filters unavailable: ${error.message}`, 'error');
     }
 
     // Load target index
     try {
         const { targets, failedIds } = await targetManager.loadTargetIndex();
-        dom.targetSelect.innerHTML = '<option value="">-- Select Target MCU --</option>';
+        dom.targetSelect.innerHTML = targets.length
+            ? '<option value="">-- Select Target MCU --</option>'
+            : '<option value="">No targets available — reload to retry</option>';
         for (const target of targets) {
             const option = document.createElement('option');
             option.value = target.id;
             option.textContent = `${target.name} — ${target.description}`;
             dom.targetSelect.appendChild(option);
         }
-        dom.targetSelect.disabled = false;
-        dom.hexFile.disabled = false;
+        dom.targetSelect.disabled = targets.length === 0;
+        dom.hexFile.disabled = targets.length === 0;
         log(`Loaded ${targets.length} target(s)`, 'info');
         if (failedIds.length > 0) {
             log(
@@ -587,7 +629,7 @@ async function init() {
             // No target restored, show initial message and hide
             // capability-gated UI until the user picks a target.
             applyCapabilityGates();
-            renderStepPreview(['Select a target to see steps']);
+            renderStepPreview([targets.length ? 'Select a target to see steps' : 'No targets available']);
         }
     } catch (error) {
         log(`Failed to load targets: ${error.message}`, 'error');

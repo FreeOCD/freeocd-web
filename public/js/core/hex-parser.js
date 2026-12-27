@@ -21,7 +21,7 @@ const HEX_BODY_PATTERN = /^[0-9A-Fa-f]+$/;
  */
 export function parseIntelHex(hexString) {
     const lines = hexString.split(/\r?\n/);
-    const segments = []; // { address, data: Uint8Array }
+    const segments = [];
     let extendedAddress = 0;
     let minAddress = Infinity;
     let maxAddress = 0;
@@ -81,7 +81,7 @@ export function parseIntelHex(hexString) {
                     if (fullAddress + byteCount > 0x100000000) {
                         throw new Error(`Data exceeds the 32-bit address range at line ${lineNumber}`);
                     }
-                    segments.push({ address: fullAddress, data: recordData });
+                    segments.push({ address: fullAddress, data: recordData, lineNumber });
                     minAddress = Math.min(minAddress, fullAddress);
                     maxAddress = Math.max(maxAddress, fullAddress + byteCount);
                 }
@@ -136,9 +136,20 @@ export function parseIntelHex(hexString) {
     // Convert to contiguous buffer
     const buffer = new Uint8Array(size);
     buffer.fill(0xFF); // Fill with 0xFF (erased flash value)
+    const written = new Uint8Array(Math.ceil(size / 8));
 
     for (const segment of segments) {
-        buffer.set(segment.data, segment.address - minAddress);
+        for (let i = 0; i < segment.data.length; i++) {
+            const offset = segment.address - minAddress + i;
+            const mask = 1 << (offset & 7);
+            const value = segment.data[i];
+            if ((written[offset >>> 3] & mask) && buffer[offset] !== value) {
+                const address = (segment.address + i).toString(16);
+                throw new Error(`Conflicting HEX data at line ${segment.lineNumber}, address 0x${address}`);
+            }
+            buffer[offset] = value;
+            written[offset >>> 3] |= mask;
+        }
     }
 
     return {
