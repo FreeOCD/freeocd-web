@@ -6,11 +6,19 @@ import { WebUSBTransport } from '../transport/webusb-transport.js';
 import { withTimeout } from '../core/async-utils.js';
 import { DAP_DISCONNECT_TIMEOUT_MS } from '../core/constants.js';
 
+async function closeUsb(transport) {
+    try {
+        await withTimeout(transport.close(), DAP_DISCONNECT_TIMEOUT_MS, 'USB close');
+    } catch (_) { /* device may already be gone */ }
+}
+
 export class ConnectionSession {
     constructor(signal) {
         this._signal = signal;
         this._transport = null;
         this._dapTransport = null;
+        this._openingTransport = false;
+        this._transportOpened = false;
         this._disconnectables = [];
         this._disposePromise = null;
     }
@@ -22,34 +30,54 @@ export class ConnectionSession {
      * @returns {Promise<void>}
      */
     async open(usbFilters, options) {
+        const signal = this._signal;
+        const assertOpenAllowed = () => {
+            signal?.throwIfAborted();
+            if (this._disposePromise) throw new Error('Session already disposed');
+        };
+        assertOpenAllowed();
         const usb = new WebUSBTransport();
         this._transport = usb;
         const transport = await usb.selectDevice(usbFilters, options);
-        const signal = this._signal;
-        signal?.throwIfAborted();
-        this._dapTransport = signal ? {
+        assertOpenAllowed();
+        const assertUsable = () => {
+            signal?.throwIfAborted();
+            if (this._transport !== usb) throw new Error('Session already disposed');
+        };
+        const session = this;
+        this._dapTransport = {
             get packetSize() { return transport.packetSize; },
             async open() {
-                signal.throwIfAborted();
-                await transport.open();
-                signal.throwIfAborted();
+                assertOpenAllowed();
+                session._openingTransport = true;
+                try {
+                    await transport.open();
+                    assertOpenAllowed();
+                    session._transportOpened = true;
+                } catch (error) {
+                    if (signal?.aborted || session._disposePromise) await closeUsb(transport);
+                    throw error;
+                } finally {
+                    session._openingTransport = false;
+                }
             },
-            close: () => {
-                signal.throwIfAborted();
-                return transport.close();
+            async close() {
+                assertUsable();
+                await transport.close();
+                session._transportOpened = false;
             },
             async write(data) {
-                signal.throwIfAborted();
+                assertUsable();
                 await transport.write(data);
-                signal.throwIfAborted();
+                assertUsable();
             },
             async read() {
-                signal.throwIfAborted();
+                assertUsable();
                 const response = await transport.read();
-                signal.throwIfAborted();
+                assertUsable();
                 return response;
             }
-        } : transport;
+        };
     }
 
     /**
@@ -118,10 +146,8 @@ export class ConnectionSession {
                     await withTimeout(obj.disconnect(), DAP_DISCONNECT_TIMEOUT_MS, 'DAP disconnect');
                 } catch (_) { /* ignore: device may already be gone */ }
             }
-            if (this._signal?.aborted && transport) {
-                try {
-                    await withTimeout(transport.close(), DAP_DISCONNECT_TIMEOUT_MS, 'USB close');
-                } catch (_) { /* device may already be gone */ }
+            if (transport && !this._openingTransport && (this._signal?.aborted || this._transportOpened)) {
+                await closeUsb(transport);
             }
         }).finally(() => {
             this._transport = null;
