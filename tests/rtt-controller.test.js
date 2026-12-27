@@ -165,6 +165,48 @@ describe('RTT lifecycle', () => {
         await controller.disconnectRtt();
     });
 
+    it('captures and validates debug inputs before queued DAP operations start', async () => {
+        const { controller, ctx: { dom }, processor } = setup(vi.fn().mockResolvedValue(device));
+        const blockedPoll = Promise.withResolvers();
+        read.mockReturnValueOnce(blockedPoll.promise);
+        processor.swjPins = vi.fn().mockResolvedValue(0);
+        processor.swjClock = vi.fn();
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        await connecting;
+        const values = {
+            memReadAddress: '20000000', memReadLength: '2',
+            memWriteAddress: '20000004', memWriteData: 'ab cd',
+            swjPinOutput: 'a', swjPinSelect: 'b', swjPinWait: '20', swjClock: '1000000'
+        };
+        for (const [key, value] of Object.entries(values)) dom[key] = { value };
+        const ops = [
+            controller.readMemory(), controller.writeMemory(),
+            controller.controlSwjPins(), controller.setSwjClock()
+        ];
+        for (const key of Object.keys(values)) dom[key].value = '';
+        await Promise.all([
+            controller.readMemory(), controller.writeMemory(),
+            controller.controlSwjPins(), controller.setSwjClock()
+        ]);
+        expect(log).toHaveBeenCalledWith('Invalid length (must be 1-4096)', 'error');
+        expect(log).toHaveBeenCalledWith('No data specified', 'error');
+        expect(log).toHaveBeenCalledWith('Invalid pin values', 'error');
+        expect(log).toHaveBeenCalledWith('Invalid clock frequency', 'error');
+        for (const [key, value] of Object.entries(values)) dom[key].value = value;
+        dom.memReadAddress.value = '20000008';
+        dom.memWriteData.value = 'ff';
+        dom.swjClock.value = '2000000';
+
+        blockedPoll.resolve(new Uint8Array());
+        await Promise.all(ops);
+        expect(processor.readBytes).toHaveBeenCalledExactlyOnceWith(0x20000000, 2);
+        expect(processor.writeMem8.mock.calls).toEqual([[0x20000004, 0xab], [0x20000005, 0xcd]]);
+        expect(processor.swjPins).toHaveBeenCalledExactlyOnceWith(0xa, 0xb, 20);
+        expect(processor.swjClock).toHaveBeenCalledExactlyOnceWith(1000000);
+        await controller.disconnectRtt();
+    });
+
     it('never dispatches invalid or overflowing memory requests', async () => {
         const { controller, ctx, processor } = setup(vi.fn().mockResolvedValue(device));
         const connecting = controller.connectRtt();

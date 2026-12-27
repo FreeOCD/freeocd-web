@@ -400,9 +400,10 @@ export function createRttController(ctx) {
      * and error handling
      * @param {string} name - Operation name used in error logs
      * @param {function} fn - Async function receiving the RTT processor
+     * @param {function} [readInputs] - Synchronously validate and snapshot form inputs
      * @returns {function} Event-handler-compatible async function
      */
-    function withRttConnection(name, fn) {
+    function withRttConnection(name, fn, readInputs) {
         return async () => {
             const processor = rttProcessor;
             const queue = connection?.dapQueue;
@@ -411,9 +412,11 @@ export function createRttController(ctx) {
                 return;
             }
             try {
+                const inputs = readInputs?.();
+                if (readInputs && !inputs) return;
                 await queue.runDapOp(signal => fn(processor, (...args) => {
                     if (!signal.aborted) log(...args);
-                }, signal));
+                }, signal, inputs));
             } catch (error) {
                 if (!queue.signal.aborted) log(`${name} failed: ${error.message}`, 'error');
             }
@@ -481,7 +484,7 @@ export function createRttController(ctx) {
         log(`Core state: ${stateNames[coreState]}`, 'success');
     });
 
-    const readMemory = withRttConnection('Read memory', async (processor, log) => {
+    function readMemoryInputs() {
         const lengthText = dom.memReadLength.value;
         const length = Number(lengthText);
         if (!/^\d+$/.test(lengthText) || length < 1 || length > MAX_MEMORY_READ_LENGTH) {
@@ -489,7 +492,10 @@ export function createRttController(ctx) {
             return;
         }
         const address = parseMemoryAccess(dom.memReadAddress.value, length);
+        return { address, length };
+    }
 
+    const readMemory = withRttConnection('Read memory', async (processor, log, _signal, { address, length }) => {
         log(`Reading memory at 0x${address.toString(16)} (${length} bytes)...`, 'info');
         const data = await processor.readBytes(address, length);
 
@@ -497,9 +503,9 @@ export function createRttController(ctx) {
             .map(b => b.toString(16).padStart(2, '0').toUpperCase())
             .join(' ');
         log(`Memory data: ${hexString}`, 'success');
-    });
+    }, readMemoryInputs);
 
-    const writeMemory = withRttConnection('Write memory', async (processor, log, signal) => {
+    function writeMemoryInputs() {
         const dataStr = dom.memWriteData.value.trim();
 
         if (!dataStr) {
@@ -515,7 +521,10 @@ export function createRttController(ctx) {
         }
         const hexBytes = tokens.map(token => parseInt(token, 16));
         const address = parseMemoryAccess(dom.memWriteAddress.value, hexBytes.length);
+        return { address, hexBytes };
+    }
 
+    const writeMemory = withRttConnection('Write memory', async (processor, log, signal, { address, hexBytes }) => {
         log(`Writing ${hexBytes.length} bytes to 0x${address.toString(16)}...`, 'info');
 
         for (let i = 0; i < hexBytes.length; i++) {
@@ -524,9 +533,9 @@ export function createRttController(ctx) {
         }
 
         log('Memory write completed', 'success');
-    });
+    }, writeMemoryInputs);
 
-    const controlSwjPins = withRttConnection('Control SWJ pins', async (processor, log) => {
+    function readSwjPinInputs() {
         const pinOutput = parseInt(dom.swjPinOutput.value, 16);
         const pinSelect = parseInt(dom.swjPinSelect.value, 16);
         const pinWait = parseInt(dom.swjPinWait.value);
@@ -535,25 +544,31 @@ export function createRttController(ctx) {
             log('Invalid pin values', 'error');
             return;
         }
+        return { pinOutput, pinSelect, pinWait };
+    }
 
+    const controlSwjPins = withRttConnection('Control SWJ pins', async (processor, log, _signal, { pinOutput, pinSelect, pinWait }) => {
         log(`Controlling SWJ pins (output: 0x${pinOutput.toString(16)}, select: 0x${pinSelect.toString(16)}, wait: ${pinWait}μs)...`, 'info');
 
         const result = await processor.swjPins(pinOutput, pinSelect, pinWait);
         log(`Pin state after control: 0x${result.toString(16)}`, 'success');
-    });
+    }, readSwjPinInputs);
 
-    const setSwjClock = withRttConnection('Set SWJ clock', async (processor, log) => {
+    function readSwjClockInput() {
         const clock = parseInt(dom.swjClock.value);
 
         if (isNaN(clock) || clock <= 0) {
             log('Invalid clock frequency', 'error');
             return;
         }
+        return { clock };
+    }
 
+    const setSwjClock = withRttConnection('Set SWJ clock', async (processor, log, _signal, { clock }) => {
         log(`Setting SWJ clock to ${clock} Hz...`, 'info');
         await processor.swjClock(clock);
         log('SWJ clock set completed', 'success');
-    });
+    }, readSwjClockInput);
 
     return {
         initTerminal,
