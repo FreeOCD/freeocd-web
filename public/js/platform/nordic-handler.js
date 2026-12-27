@@ -80,7 +80,7 @@ export class NordicHandler extends PlatformHandler {
      * @returns {Promise<object>} The DAP instance (may be reconnected)
      * @throws {Error} If mass erase fails
      */
-    async recover(dap, onProgress) {
+    async recover(dap, onProgress, { runResetPulse = run => run() } = {}) {
         this._getFlashControllerType();
         this.log('Initializing DAP connection for recovery...', 'info');
 
@@ -110,9 +110,7 @@ export class NordicHandler extends PlatformHandler {
         // Reset device after erase
         await sleep(10);
         this.log('Resetting device...', 'info');
-        await writeAPReg(dap, this.ctrlApNum, CTRL_AP_RESET, 2);
-        await sleep(10);
-        await writeAPReg(dap, this.ctrlApNum, CTRL_AP_RESET, 0);
+        await runResetPulse(() => this._pulseReset(dap));
         await writeAPReg(dap, this.ctrlApNum, CTRL_AP_ERASEALL, 0);
 
         this.log('Waiting for device to stabilize...', 'info');
@@ -322,15 +320,14 @@ export class NordicHandler extends PlatformHandler {
      * @param {object} dap - DAPjs.ADI instance
      * @returns {Promise<void>}
      */
-    async reset(dap) {
+    async reset(dap, { signal, runResetPulse = run => run() } = {}) {
         this.log('Resetting device via CTRL-AP...', 'info');
         try {
-            await writeAPReg(dap, this.ctrlApNum, CTRL_AP_RESET, 2);
-            await sleep(10);
-            await writeAPReg(dap, this.ctrlApNum, CTRL_AP_RESET, 0);
+            await runResetPulse(() => this._pulseReset(dap));
             await sleep(100);
             this.log('Device reset completed', 'success');
         } catch (error) {
+            signal?.throwIfAborted();
             this.log(`CTRL-AP reset error: ${error.message}`, 'warning');
             this.log('Attempting fallback reset via DAP_RESET_TARGET...', 'info');
             try {
@@ -339,6 +336,15 @@ export class NordicHandler extends PlatformHandler {
             } catch (fallbackError) {
                 throw new Error(`Fallback reset also failed: ${fallbackError.message}`, { cause: fallbackError });
             }
+        }
+    }
+
+    async _pulseReset(dap) {
+        try {
+            await writeAPReg(dap, this.ctrlApNum, CTRL_AP_RESET, 2);
+            await sleep(10);
+        } finally {
+            await writeAPReg(dap, this.ctrlApNum, CTRL_AP_RESET, 0);
         }
     }
 

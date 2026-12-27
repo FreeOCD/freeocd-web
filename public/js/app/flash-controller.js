@@ -4,7 +4,7 @@
 // flash-specific middle steps are injected as a callback.
 
 import { sleep, withTimeout } from '../core/async-utils.js';
-import { DAP_CONNECT_TIMEOUT_MS, DAP_RECONNECT_DELAY_MS } from '../core/constants.js';
+import { DAP_CONNECT_TIMEOUT_MS, DAP_DISCONNECT_TIMEOUT_MS, DAP_RECONNECT_DELAY_MS } from '../core/constants.js';
 import { log, clearLog } from '../ui/logger.js';
 import {
     initStepProgress,
@@ -90,7 +90,29 @@ export function createFlashController(ctx, { inactivityTimeoutMs = 30_000 } = {}
 
         const controller = new AbortController();
         const { signal } = controller;
-        const session = new ConnectionSession(signal);
+        const transportAbort = new AbortController();
+        const session = new ConnectionSession(transportAbort.signal);
+        let resetPulse = null;
+        signal.addEventListener('abort', () => {
+            if (!resetPulse) transportAbort.abort(signal.reason);
+        }, { once: true });
+        const resetOptions = {
+            signal,
+            async runResetPulse(run) {
+                signal.throwIfAborted();
+                resetPulse = Promise.resolve().then(() => {
+                    signal.throwIfAborted();
+                    return run();
+                });
+                try {
+                    await resetPulse;
+                } finally {
+                    resetPulse = null;
+                    if (signal.aborted) transportAbort.abort(signal.reason);
+                }
+                signal.throwIfAborted();
+            }
+        };
         activeOperation = { controller, session };
         const untilDisconnected = async (run) => {
             signal.throwIfAborted();
@@ -173,7 +195,7 @@ export function createFlashController(ctx, { inactivityTimeoutMs = 30_000 } = {}
             // Step: Mass Erase
             stepper.begin();
             modifyingFirmware = true;
-            dap = await untilDisconnected(() => handler.recover(dap, (p) => stepper.progress(p)));
+            dap = await untilDisconnected(() => handler.recover(dap, (p) => stepper.progress(p), resetOptions));
             modifyingFirmware = false;
             stepper.done();
 
@@ -185,7 +207,7 @@ export function createFlashController(ctx, { inactivityTimeoutMs = 30_000 } = {}
 
             // Step: Reset
             stepper.begin();
-            await untilDisconnected(() => handler.reset(dap));
+            await untilDisconnected(() => handler.reset(dap, resetOptions));
             stepper.done();
             clearTimeout(operationTimer);
 
@@ -201,6 +223,14 @@ export function createFlashController(ctx, { inactivityTimeoutMs = 30_000 } = {}
             ctx.updateStatus('Operation failed', false, false);
         } finally {
             clearTimeout(operationTimer);
+            if (signal.aborted && resetPulse) {
+                try {
+                    await withTimeout(resetPulse, DAP_DISCONNECT_TIMEOUT_MS, 'CTRL-AP reset release');
+                } catch (error) {
+                    log(`Could not confirm target reset release before closing USB: ${error.message}`, 'warning');
+                }
+                transportAbort.abort(signal.reason);
+            }
             await session.dispose();
 
             activeOperation = null;

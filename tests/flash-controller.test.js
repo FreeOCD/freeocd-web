@@ -5,7 +5,7 @@ import { operationLock } from '../public/js/app/operation-lock.js';
 import { NordicHandler } from '../public/js/platform/nordic-handler.js';
 import { log } from '../public/js/ui/logger.js';
 import { sleep } from '../public/js/core/async-utils.js';
-import { DAP_RECONNECT_DELAY_MS } from '../public/js/core/constants.js';
+import { DAP_DISCONNECT_TIMEOUT_MS, DAP_RECONNECT_DELAY_MS } from '../public/js/core/constants.js';
 
 vi.mock('../public/js/ui/logger.js', () => ({ log: vi.fn(), clearLog: vi.fn() }));
 vi.mock('../public/js/ui/step-progress.js', () => ({
@@ -149,6 +149,79 @@ describe('Post-connect operation watchdog', () => {
     });
 });
 
+describe('Nordic CTRL-AP reset pulse cleanup', () => {
+    it.each([
+        ['watchdog during recovery reset', false, false],
+        ['cancellation during final reset', true, false],
+        ['unresponsive reset release', true, true]
+    ])('keeps reset release ahead of USB close: %s', async (_label, finalReset, hungRelease) => {
+        vi.useFakeTimers();
+        log.mockClear();
+        const release = Promise.withResolvers();
+        const events = [];
+        const wire = {
+            open: vi.fn(),
+            close: vi.fn(() => events.push('close')),
+            write: vi.fn(async value => {
+                events.push(value === 2 ? 'assert' : 'release');
+                if (value === 0) await release.promise;
+            })
+        };
+        class ADI {
+            constructor(transport) {
+                this.transport = transport;
+                this.proxy = { transfer: async ([{ port, register, value }]) => {
+                    if (port && register === 0 && value !== undefined) {
+                        await transport.write(value);
+                    }
+                } };
+            }
+            connect() { return this.transport.open(); }
+            disconnect() { return this.transport.close(); }
+            reset = vi.fn();
+        }
+        vi.stubGlobal('navigator', { usb: { requestDevice: vi.fn().mockResolvedValue({ productName: 'CMSIS-DAP Test' }) } });
+        vi.stubGlobal('DAPjs', { WebUSB: function () { return wire; }, ADI });
+        const handler = new NordicHandler(target, log);
+        vi.spyOn(handler, '_attemptEraseAll').mockResolvedValue(true);
+        if (finalReset) vi.spyOn(handler, 'recover').mockImplementation(async dap => dap);
+        const ctx = {
+            targetManager: { createHandler: () => handler, getUsbFilters: () => [{ vendorId: 1 }] },
+            stateManager: {
+                stopPolling: vi.fn(), setRttConnected: vi.fn(), setDeviceConnected: vi.fn(), setRttComponents: vi.fn()
+            },
+            getSelectDeviceOptions: () => ({}),
+            setButtonsEnabled: vi.fn(),
+            updateStatus: vi.fn()
+        };
+        const controller = createFlashController(ctx, { inactivityTimeoutMs: 25 });
+        const running = controller.runRecover();
+        if (finalReset) {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(events).toEqual(['assert']);
+            controller.cancelActiveOperation('Cancelled');
+            await vi.advanceTimersByTimeAsync(10);
+        } else {
+            await vi.advanceTimersByTimeAsync(25);
+        }
+        expect(events).toEqual(['assert', 'release']);
+        expect(operationLock.isAnyLocked()).toBe(true);
+        expect(ctx.setButtonsEnabled).toHaveBeenLastCalledWith(false);
+        if (hungRelease) {
+            await vi.advanceTimersByTimeAsync(DAP_DISCONNECT_TIMEOUT_MS);
+            expect(log).toHaveBeenCalledWith(expect.stringContaining('Could not confirm target reset release'), 'warning');
+        } else {
+            release.resolve();
+        }
+        await running;
+        expect(events).toEqual(['assert', 'release', 'close']);
+        expect(ctx.updateStatus).toHaveBeenLastCalledWith('Operation failed', false, false);
+        expect(ctx.setButtonsEnabled).toHaveBeenLastCalledWith(true);
+        expect(operationLock.isAnyLocked()).toBe(false);
+        release.resolve();
+    });
+});
+
 describe('USB disconnect during an operation', () => {
     it.each(['runFlash', 'runRecover'])('cancels %s before its pending transfer settles', async operation => {
         const device = { productName: 'CMSIS-DAP Test' };
@@ -167,7 +240,7 @@ describe('USB disconnect during an operation', () => {
             disconnect() { return this.transport.close(); }
         }
         const phase = vi.fn(async (dap, ...args) => {
-            const progress = args.at(-1);
+            const progress = operation === 'runRecover' ? args[0] : args.at(-1);
             await dap.transport.write('in flight');
             await dap.transport.read();
             progress(100);
