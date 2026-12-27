@@ -37,10 +37,9 @@ describe('loadProbeFilters', () => {
         ['HTTP error', async () => new Response('', { status: 404 })],
         ['invalid JSON', async () => new Response('{', { status: 200 })],
         ['missing vendorIds', async () => Response.json({})],
-    ])('falls back to no filter on %s', async (_name, impl) => {
-        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        ['empty vendorIds', async () => Response.json({ vendorIds: [] })],
+    ])('rejects selection filters on %s', async (_name, impl) => {
         stubFetch(impl);
-        expect(await loadProbeFilters()).toEqual([]);
-        expect(console.warn).toHaveBeenCalledOnce();
+        await expect(loadProbeFilters()).rejects.toThrow(/probe filters/i);
     });
 });

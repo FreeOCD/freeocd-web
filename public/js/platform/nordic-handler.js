@@ -82,18 +82,6 @@ export class NordicHandler extends PlatformHandler {
     async recover(dap, onProgress) {
         this.log('Initializing DAP connection for recovery...', 'info');
 
-        const idr = await readAPReg(dap, this.ctrlApNum, CTRL_AP_IDR_REG);
-
-        if (idr === undefined) {
-            this.log('Warning: Could not read CTRL-AP IDR', 'warning');
-            this.log('Attempting mass erase anyway...', 'warning');
-        } else {
-            this.log(`CTRL-AP IDR: 0x${idr.toString(16).toUpperCase()}`, 'info');
-            if (idr !== this.ctrlApIdr) {
-                this.log(`Warning: Unexpected CTRL-AP IDR (expected 0x${this.ctrlApIdr.toString(16).toUpperCase()})`, 'warning');
-            }
-        }
-
         // Attempt mass erase
         let eraseSuccess = await this._attemptEraseAll(dap, onProgress, false);
 
@@ -358,6 +346,15 @@ export class NordicHandler extends PlatformHandler {
         const prefix = isRetry ? '[Retry] ' : '';
         const timeout = 300;
 
+        const idr = await readAPReg(dap, this.ctrlApNum, CTRL_AP_IDR_REG);
+        if (!Number.isInteger(idr)) {
+            throw new Error('Could not read CTRL-AP IDR; mass erase aborted');
+        }
+        if (idr !== this.ctrlApIdr) {
+            throw new Error(`Unexpected CTRL-AP IDR 0x${idr.toString(16)} (expected 0x${this.ctrlApIdr.toString(16)}); mass erase aborted`);
+        }
+        this.log(`CTRL-AP IDR: 0x${idr.toString(16).toUpperCase()}`, 'info');
+
         this.log(`${prefix}Resetting ERASEALL task...`, 'info');
         await writeAPReg(dap, this.ctrlApNum, CTRL_AP_ERASEALL, 0);
         await sleep(10);
@@ -438,33 +435,35 @@ export class NordicHandler extends PlatformHandler {
     // =========================================================================
     async _verifyRecovery(dap) {
         this.log('Verifying device accessibility...', 'info');
-        try {
-            const verifyIdr = await readAPReg(dap, this.ctrlApNum, CTRL_AP_IDR_REG);
-            if (verifyIdr !== undefined) {
-                this.log(`Post-erase CTRL-AP IDR: 0x${verifyIdr.toString(16).toUpperCase()}`, 'success');
+        if (await this._readRecoveryStatus(dap) !== 1) {
+            this.log('Could not confirm device is unlocked; retrying...', 'warning');
+            try {
+                await sleep(500);
+                await dap.reconnect();
+                await sleep(200);
+            } catch (error) {
+                throw new Error(`Recovery verification reconnect failed: ${error.message}`, { cause: error });
             }
+            const status = await this._readRecoveryStatus(dap);
+            if (status !== 1) {
+                throw new Error(status === 0
+                    ? 'Device still appears locked after retry'
+                    : 'Could not verify device is unlocked after retry');
+            }
+        }
+        this.log('Device is unlocked', 'success');
+    }
 
-            const protectStatus = await readAPReg(dap, this.ctrlApNum, CTRL_AP_ERASEPROTECTSTATUS);
-            if (protectStatus !== undefined) {
-                this.log(`ERASEPROTECTSTATUS: ${protectStatus}`, 'info');
-                if (protectStatus >= 1) {
-                    this.log('Device is unlocked', 'success');
-                } else {
-                    this.log('Warning: Device may still be locked', 'warning');
-                    await sleep(500);
-                    await dap.reconnect();
-                    await sleep(200);
-                    const retryStatus = await readAPReg(dap, this.ctrlApNum, CTRL_AP_ERASEPROTECTSTATUS);
-                    if (retryStatus !== undefined && retryStatus >= 1) {
-                        this.log('Device is now unlocked after retry', 'success');
-                    } else {
-                        this.log('Device still appears locked after retry', 'warning');
-                    }
-                }
-            }
-        } catch (verifyError) {
-            this.log(`Verification warning: ${verifyError.message}`, 'warning');
-            this.log('Device may need manual power cycle', 'warning');
+    async _readRecoveryStatus(dap) {
+        try {
+            const idr = await readAPReg(dap, this.ctrlApNum, CTRL_AP_IDR_REG);
+            if (idr !== this.ctrlApIdr) return undefined;
+            const status = await readAPReg(dap, this.ctrlApNum, CTRL_AP_ERASEPROTECTSTATUS);
+            this.log(`ERASEPROTECTSTATUS: ${status}`, 'info');
+            return status;
+        } catch (error) {
+            this.log(`Recovery verification read failed: ${error.message}`, 'warning');
+            return undefined;
         }
     }
 
@@ -514,7 +513,7 @@ export class NordicHandler extends PlatformHandler {
             this.log(`New RRAMC CONFIG: 0x${newConfig.toString(16)}`, 'info');
 
             if ((newConfig & 0x1) !== 1) {
-                this.log('Warning: RRAMC WEN bit not set', 'warning');
+                throw new Error('RRAMC WEN bit not set');
             } else {
                 this.log('RRAMC write mode enabled', 'success');
             }
@@ -529,13 +528,12 @@ export class NordicHandler extends PlatformHandler {
             }
 
             if ((ready & 0x1) === 0) {
-                this.log('Warning: RRAMC not ready after timeout', 'warning');
+                throw new Error('RRAMC not ready after timeout');
             } else {
                 this.log('RRAMC is ready for programming', 'success');
             }
         } catch (error) {
-            this.log(`RRAMC configuration error: ${error.message}`, 'warning');
-            this.log('Attempting flash write anyway...', 'info');
+            throw new Error(`RRAMC configuration error: ${error.message}`, { cause: error });
         }
     }
 

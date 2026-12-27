@@ -62,5 +62,6 @@ jobs:
           else
             status=$?
             echo 'DAP.js audit: non-blocking failure; see step logs for findings or setup/audit errors.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Audit scope: the vendor/dapjs lockfile includes build and development tooling. Findings require separate reachability triage for the shipped public/lib/dap.umd.js bundle.' >> "$GITHUB_STEP_SUMMARY"
             exit "$status"
           fi

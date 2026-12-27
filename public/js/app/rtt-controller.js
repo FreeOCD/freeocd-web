@@ -12,10 +12,23 @@ import {
     RESET_SETTLE_MS
 } from '../core/constants.js';
 import { log } from '../ui/logger.js';
+import { normalizeRttPollingInterval, normalizeRttScanStart, normalizeRttScanRange } from '../ui/settings.js';
 import { operationLock } from './operation-lock.js';
 import { ConnectionSession } from './connection-session.js';
 
 const MAX_POLL_BACKOFF_MS = 2000;
+const MAX_MEMORY_READ_LENGTH = 4096;
+
+function parseMemoryAccess(addressText, length) {
+    if (!/^(?:0x)?[0-9a-fA-F]{1,8}$/.test(addressText)) {
+        throw new Error('Invalid address');
+    }
+    const address = parseInt(addressText, 16);
+    if (!Number.isSafeInteger(length) || length < 1 || address + length > 0x100000000) {
+        throw new Error('Invalid length: memory access must fit in the 32-bit address space');
+    }
+    return address;
+}
 
 /**
  * Create the RTT controller
@@ -37,7 +50,7 @@ export function createRttController(ctx) {
     let rttProcessor = null;
     let rttHandler = null;
     let terminal = null;
-    let rttPollingInterval = 10; // ms (RTT data polling, separate from StateManager polling)
+    let rttPollingInterval;
     let rttDataAbortController = null;
 
     // -------------------------------------------------------------------------
@@ -120,9 +133,9 @@ export function createRttController(ctx) {
             await sleep(RTT_RESET_SETTLE_MS);
             if (attempt.finalizing) return;
             // Get RTT settings
-            const scanStart = parseInt(dom.rttScanStart.value, 16) || 0x20000000;
-            const scanRange = parseInt(dom.rttScanRange.value, 16) || 0x10000;
-            rttPollingInterval = parseInt(dom.rttPollingInterval.value) || 1;
+            const scanStart = parseInt(normalizeRttScanStart(dom.rttScanStart.value), 16);
+            const scanRange = parseInt(normalizeRttScanRange(dom.rttScanRange.value), 16);
+            rttPollingInterval = Number(normalizeRttPollingInterval(dom.rttPollingInterval.value));
 
             log(`Scanning for RTT at 0x${scanStart.toString(16)} (range: 0x${scanRange.toString(16)})`, 'info');
 
@@ -401,18 +414,13 @@ export function createRttController(ctx) {
     });
 
     const readMemory = withRttConnection('Read memory', async (processor) => {
-        const address = parseInt(dom.memReadAddress.value, 16);
-        const length = parseInt(dom.memReadLength.value);
-
-        if (isNaN(address)) {
-            log('Invalid address', 'error');
-            return;
-        }
-
-        if (isNaN(length) || length <= 0 || length > 4096) {
+        const lengthText = dom.memReadLength.value;
+        const length = Number(lengthText);
+        if (!/^\d+$/.test(lengthText) || length < 1 || length > MAX_MEMORY_READ_LENGTH) {
             log('Invalid length (must be 1-4096)', 'error');
             return;
         }
+        const address = parseMemoryAccess(dom.memReadAddress.value, length);
 
         log(`Reading memory at 0x${address.toString(16)} (${length} bytes)...`, 'info');
         const data = await processor.readBytes(address, length);
@@ -424,13 +432,7 @@ export function createRttController(ctx) {
     });
 
     const writeMemory = withRttConnection('Write memory', async (processor) => {
-        const address = parseInt(dom.memWriteAddress.value, 16);
         const dataStr = dom.memWriteData.value.trim();
-
-        if (isNaN(address)) {
-            log('Invalid address', 'error');
-            return;
-        }
 
         if (!dataStr) {
             log('No data specified', 'error');
@@ -438,11 +440,13 @@ export function createRttController(ctx) {
         }
 
         // Parse hex data (space-separated)
-        const hexBytes = dataStr.split(/\s+/).map(s => parseInt(s, 16));
-        if (hexBytes.some(isNaN)) {
+        const tokens = dataStr.split(/\s+/);
+        if (tokens.some(token => !/^(?:0x)?[0-9a-f]{1,2}$/i.test(token))) {
             log('Invalid hex data', 'error');
             return;
         }
+        const hexBytes = tokens.map(token => parseInt(token, 16));
+        const address = parseMemoryAccess(dom.memWriteAddress.value, hexBytes.length);
 
         log(`Writing ${hexBytes.length} bytes to 0x${address.toString(16)}...`, 'info');
 

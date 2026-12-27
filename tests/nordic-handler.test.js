@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { NordicHandler } from '../public/js/platform/nordic-handler.js';
-import { rawDapTransferWrite, writeAPReg } from '../public/js/core/dap-operations.js';
+import { rawDapTransferWrite, readAPReg, writeAPReg } from '../public/js/core/dap-operations.js';
 
 vi.mock('../public/js/core/dap-operations.js', async (importOriginal) => ({
     ...await importOriginal(),
     rawDapTransferWrite: vi.fn().mockResolvedValue(true),
+    readAPReg: vi.fn(),
     writeAPReg: vi.fn()
 }));
 
@@ -16,6 +17,60 @@ afterEach(() => {
 });
 
 describe('Nordic required steps', () => {
+    it.each([undefined, 1])('does not write ERASEALL when the CTRL-AP IDR is %s', async (idr) => {
+        readAPReg.mockResolvedValueOnce(idr);
+        await expect(new NordicHandler(target, vi.fn()).recover({}, vi.fn())).rejects.toThrow('mass erase aborted');
+        expect(writeAPReg).not.toHaveBeenCalled();
+    });
+
+    it.each([0, undefined, 1])('requires confirmed unlock after recovery (retry status: %s)', async (status) => {
+        vi.useFakeTimers();
+        try {
+            readAPReg.mockImplementation(async (_dap, _ap, register) => {
+                if (register === 0xFC) return Number(target.ctrlAp.idr);
+                if (register === 0x008) return target.eraseAllStatus.readyToReset;
+                return status;
+            });
+            const dap = { reconnect: vi.fn() };
+            const log = vi.fn();
+            const result = new NordicHandler(target, log).recover(dap, vi.fn());
+            const checked = status === 1
+                ? expect(result).resolves.toBe(dap)
+                : expect(result).rejects.toThrow(/still appears locked|Could not verify/);
+            await vi.runAllTimersAsync();
+            await checked;
+            expect(dap.reconnect).toHaveBeenCalledTimes(status === 1 ? 1 : 2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it.each(['WEN bit not set', 'not ready after timeout', 'register read failed'])('stops before a firmware transfer on RRAMC failure: %s', async (message) => {
+        vi.useFakeTimers();
+        try {
+            const transport = { read: vi.fn(), write: vi.fn() };
+            const base = Number(target.flashController.base);
+            const readMem32 = vi.fn(async (address) => {
+                if (message === 'register read failed') throw new Error(message);
+                if (address === base + Number(target.flashController.registers.config.offset)) {
+                    return message === 'WEN bit not set' ? 0 : 1;
+                }
+                return 0;
+            });
+            const dap = { proxy: { transferBlock: vi.fn(), transport }, readMem32 };
+            const log = vi.fn();
+            const checked = expect(new NordicHandler(target, log).flash(dap, Uint8Array.of(1), 0, vi.fn()))
+                .rejects.toThrow(message);
+            await vi.runAllTimersAsync();
+            await checked;
+            expect(rawDapTransferWrite.mock.calls.flatMap(([, operations]) => operations))
+                .not.toContainEqual(expect.objectContaining({ register: 4, value: 0 }));
+            expect(log).not.toHaveBeenCalledWith('Writing 1 words...', 'info');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('accepts a successful fallback reset', async () => {
         writeAPReg.mockRejectedValueOnce(new Error('CTRL-AP unavailable'));
         const dap = { reset: vi.fn().mockResolvedValue(undefined) };

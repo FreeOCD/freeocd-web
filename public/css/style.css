@@ -61,7 +61,7 @@ h1 {
 
 .card-header-inline {
     display: grid;
-    grid-template-columns: 220px 1fr;
+    grid-template-columns: 220px minmax(0, 1fr);
     align-items: center;
     gap: 12px;
     margin-bottom: 0;
@@ -90,7 +90,7 @@ h1 {
     color: #e2e8f0;
     outline: none;
     transition: border-color 0.2s;
-    min-width: 200px;
+    min-width: 0;
 }
 
 .card-header-inline .form-group-file {
@@ -135,6 +135,7 @@ h1 {
 
 .form-group-file {
     flex: 1;
+    min-width: 0;
     background-color: #0f172a;
     border: 1px solid #334155;
     border-radius: 8px;
@@ -157,6 +158,7 @@ h1 {
 
 .button-row {
     display: flex;
+    flex-wrap: wrap;
     gap: 12px;
     align-items: stretch;
 }
@@ -430,6 +432,7 @@ button:disabled {
 
 .terminal-toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
     margin-bottom: 10px;
@@ -510,6 +513,7 @@ button:disabled {
     align-items: center;
     gap: 8px;
     flex: 1;
+    min-width: 0;
 }
 
 .terminal-prompt {
@@ -521,6 +525,7 @@ button:disabled {
 
 .terminal-input {
     flex: 1;
+    min-width: 0;
     padding: 6px 10px;
     font-size: 13px;
     font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
@@ -797,8 +802,16 @@ button:disabled {
 
 .status-bar-left {
     display: flex;
+    min-width: 0;
     align-items: center;
     gap: 10px;
+}
+
+#deviceStatus {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .status-bar-right {
@@ -813,6 +826,7 @@ button:disabled {
     display: inline-block;
     width: 10px;
     height: 10px;
+    flex: 0 0 10px;
     border-radius: 50%;
     margin-right: 8px;
 }
@@ -1005,16 +1019,10 @@ footer a:hover {
 
 .collapsible-content {
     padding: 16px;
-    transition: max-height 0.3s ease, opacity 0.3s ease, padding 0.3s ease;
-    max-height: 500px;
-    opacity: 1;
-    overflow: hidden;
 }
 
 .collapsible-content.collapsed {
-    max-height: 0;
-    opacity: 0;
-    padding: 0 16px;
+    display: none;
 }
 
 /* Responsive Design */
@@ -1073,6 +1081,20 @@ footer a:hover {
 
     .card {
         padding: 16px;
+    }
+
+    .card-header-inline {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .card-header-inline h3,
+    .card-header-inline h4 {
+        width: auto;
+    }
+
+    .form-group-inline {
+        flex-direction: column;
+        align-items: stretch;
     }
 
     .step-preview-list {

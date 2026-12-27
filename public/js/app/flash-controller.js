@@ -128,7 +128,7 @@ export function createFlashController(ctx) {
 
             log('Disconnecting...', 'info');
             await session.dispose();
-            ctx.updateStatus('Operation completed', true, false);
+            ctx.updateStatus('Operation completed (disconnected)', false, false);
             log(`=== ${title} Completed Successfully ===`, 'success');
 
         } catch (error) {

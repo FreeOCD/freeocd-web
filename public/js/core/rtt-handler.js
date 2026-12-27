@@ -23,8 +23,8 @@ export class RTTHandler {
      */
     constructor(processor, options = {}) {
         this.processor = processor;
-        this.scanStartAddress = options.scanStartAddress || 0x20000000;
-        this.scanRange = options.scanRange || 0x10000; // 64KB
+        this.scanStartAddress = options.scanStartAddress ?? 0x20000000;
+        this.scanRange = options.scanRange ?? 0x10000; // 64KB
         this.scanBlockSize = options.scanBlockSize || 0x1000; // 4KB
         this.scanStride = options.scanStride || 0x0800; // 2KB
         this.rttSignature = "53454747455220525454"; // "SEGGER RTT"
