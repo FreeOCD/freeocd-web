@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { operationLock } from '../public/js/app/operation-lock.js';
 import { createRttController } from '../public/js/app/rtt-controller.js';
 import { StateManager } from '../public/js/core/state-manager.js';
-import { DAP_DISCONNECT_TIMEOUT_MS, RESET_SETTLE_MS } from '../public/js/core/constants.js';
+import { DAP_DISCONNECT_TIMEOUT_MS, RTT_RESET_SETTLE_MS } from '../public/js/core/constants.js';
 import { log } from '../public/js/ui/logger.js';
 
 const { init, disable, enable } = vi.hoisted(() => ({ init: vi.fn(), disable: vi.fn(), enable: vi.fn() }));
@@ -137,12 +137,14 @@ describe('RTT lifecycle', () => {
         }
     });
 
-    it.each(['performSoftReset', 'performHardReset'])('reinitializes channels after %s before restarting polling', async method => {
+    it.each(['performSoftReset', 'performHardReset'])('gives firmware 1000 ms after %s before rescanning', async method => {
         const { controller } = setup(vi.fn().mockResolvedValue(device));
         const connecting = controller.connectRtt();
         await vi.advanceTimersByTimeAsync(1000);
         await connecting;
+        const resetStarted = Date.now();
         initRtt.mockImplementationOnce(async () => {
+            if (Date.now() - resetStarted < 750) return -1;
             hasDownChannel.mockReturnValue(false);
             return 1;
         });
@@ -150,7 +152,7 @@ describe('RTT lifecycle', () => {
             const resetting = controller[method]();
             await vi.advanceTimersByTimeAsync(0);
             const reads = read.mock.calls.length;
-            await vi.advanceTimersByTimeAsync(RESET_SETTLE_MS - 1);
+            await vi.advanceTimersByTimeAsync(999);
             expect(read).toHaveBeenCalledTimes(reads);
             expect(initRtt).toHaveBeenCalledOnce();
             await vi.advanceTimersByTimeAsync(1);
@@ -171,7 +173,7 @@ describe('RTT lifecycle', () => {
         await connecting;
         initRtt.mockResolvedValueOnce(-1);
         const resetting = controller.performHardReset();
-        await vi.advanceTimersByTimeAsync(RESET_SETTLE_MS);
+        await vi.advanceTimersByTimeAsync(RTT_RESET_SETTLE_MS);
         await resetting;
         await controller.disconnectRtt();
         expect(ctx.updateStatus).toHaveBeenLastCalledWith('RTT disconnected after reset failure', false, false);
@@ -208,7 +210,7 @@ describe('RTT lifecycle', () => {
         ];
         expect(order).toEqual(['health']);
         health.resolve(4);
-        await vi.advanceTimersByTimeAsync(2 * RESET_SETTLE_MS);
+        await vi.advanceTimersByTimeAsync(2 * RTT_RESET_SETTLE_MS);
         await Promise.all(ops);
         expect(order).toEqual(['health', 'poll', 'memory', 'soft reset', 'hard reset', 'send']);
         expect(maxActive).toBe(1);

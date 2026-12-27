@@ -8,7 +8,6 @@ export const DAP_DISCONNECT_TIMEOUT_MS = 5000;
 
 // Settle delays after reset / reconnect
 export const RTT_RESET_SETTLE_MS = 1000;
-export const RESET_SETTLE_MS = 500;
 export const DAP_RECONNECT_DELAY_MS = 200;
 
 // UI

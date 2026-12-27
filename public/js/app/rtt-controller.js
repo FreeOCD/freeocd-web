@@ -9,8 +9,7 @@ import { sleep, withTimeout } from '../core/async-utils.js';
 import {
     DAP_CONNECT_TIMEOUT_MS,
     DAP_DISCONNECT_TIMEOUT_MS,
-    RTT_RESET_SETTLE_MS,
-    RESET_SETTLE_MS
+    RTT_RESET_SETTLE_MS
 } from '../core/constants.js';
 import { log } from '../ui/logger.js';
 import { normalizeRttPollingInterval, normalizeRttScanStart, normalizeRttScanRange } from '../ui/settings.js';
@@ -456,7 +455,7 @@ export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
             log(`Performing ${name.toLowerCase()}...`, 'info');
             try {
                 await processor[method]();
-                await sleep(RESET_SETTLE_MS);
+                await sleep(RTT_RESET_SETTLE_MS);
                 signal.throwIfAborted();
                 if (await handler.init(signal) < 0) throw new Error('RTT control block not found after reset');
                 signal.throwIfAborted();
