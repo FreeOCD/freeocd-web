@@ -52,3 +52,15 @@ jobs:
       # npm audit reads package-lock.json, so no install (and no install scripts) is needed.
       - name: Run npm audit
         run: npm audit --audit-level=high
+
+      - name: Audit DAP.js dependencies (non-blocking)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          if git submodule update --init -- vendor/dapjs && npm --prefix vendor/dapjs audit --audit-level=high; then
+            echo 'DAP.js audit: passed at the high-severity threshold.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            status=$?
+            echo 'DAP.js audit: non-blocking failure; see step logs for findings or setup/audit errors.' >> "$GITHUB_STEP_SUMMARY"
+            exit "$status"
+          fi

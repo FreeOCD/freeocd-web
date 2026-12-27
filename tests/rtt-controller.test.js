@@ -2,17 +2,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { operationLock } from '../public/js/app/operation-lock.js';
 import { createRttController } from '../public/js/app/rtt-controller.js';
 import { StateManager } from '../public/js/core/state-manager.js';
+import { log } from '../public/js/ui/logger.js';
 
 const { init, disable, enable } = vi.hoisted(() => ({ init: vi.fn(), disable: vi.fn(), enable: vi.fn() }));
-const { read, getBufferInfo, write } = vi.hoisted(() => ({
+const { initRtt, read, getBufferInfo, write } = vi.hoisted(() => ({
+    initRtt: vi.fn().mockResolvedValue(1),
     read: vi.fn().mockResolvedValue(new Uint8Array()),
     getBufferInfo: vi.fn(),
     write: vi.fn()
 }));
 
+vi.mock('../public/js/ui/logger.js', () => ({ log: vi.fn() }));
+
 vi.mock('../public/js/core/rtt-handler.js', () => ({
     RTTHandler: class {
-        init = vi.fn().mockResolvedValue(1);
+        init = initRtt;
         read = read;
         getBufferInfo = getBufferInfo;
     }
@@ -89,6 +93,23 @@ describe('RTT lifecycle', () => {
         expect(operationLock.isAnyLocked()).toBe(false);
     });
 
+    it.each([false, true])('resumes before disconnect on init failure (resume fails: %s)', async resumeFails => {
+        initRtt.mockRejectedValueOnce(new Error('Invalid RTT descriptor'));
+        const { controller, ctx, processor } = setup(vi.fn().mockResolvedValue(device));
+        if (resumeFails) processor.resume.mockRejectedValueOnce(new Error('Probe stopped responding'));
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        await connecting;
+
+        expect(processor.halt).toHaveBeenCalledBefore(initRtt);
+        expect(initRtt).toHaveBeenCalledBefore(processor.resume);
+        expect(processor.resume).toHaveBeenCalledOnce();
+        expect(processor.resume).toHaveBeenCalledBefore(processor.disconnect);
+        expect(log).toHaveBeenCalledWith('RTT connection error: Invalid RTT descriptor', 'error');
+        expect(ctx.updateStatus).toHaveBeenLastCalledWith('RTT connection failed', false, false);
+        expect(operationLock.isAnyLocked()).toBe(false);
+    });
+
     it('fully finalizes a failed health check and makes late disconnects a no-op', async () => {
         const { controller, ctx, processor } = setup(vi.fn().mockResolvedValue(device));
         const connecting = controller.connectRtt();
@@ -133,6 +154,49 @@ describe('RTT lifecycle', () => {
 
         await vi.advanceTimersByTimeAsync(1000);
         expect(read).toHaveBeenCalledTimes(1);
+    });
+
+    it('decodes UTF-8 split across polls and flushes an incomplete sequence on disconnect', async () => {
+        read.mockResolvedValueOnce(Uint8Array.of(0xe2))
+            .mockResolvedValueOnce(Uint8Array.of(0x82, 0xac, 0xe2));
+        const { controller } = setup(vi.fn().mockResolvedValue(device));
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        await connecting;
+        expect(write).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(50);
+        expect(write).toHaveBeenCalledExactlyOnceWith('€', 'output');
+        await controller.disconnectRtt();
+        expect(write.mock.calls).toEqual([['€', 'output'], ['�', 'output']]);
+    });
+
+    it('backs off and suppresses consecutive duplicate errors until a successful read', async () => {
+        const error = new Error('temporary read failure');
+        read.mockRejectedValueOnce(error).mockRejectedValueOnce(error)
+            .mockResolvedValueOnce(new Uint8Array()).mockRejectedValueOnce(error);
+        const { controller } = setup(vi.fn().mockResolvedValue(device));
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        await connecting;
+        const warnings = () => log.mock.calls.filter(([message]) => message.startsWith('RTT data polling error:'));
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(warnings()).toHaveLength(1);
+
+        await vi.advanceTimersByTimeAsync(99);
+        expect(read).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(warnings()).toHaveLength(1);
+
+        await vi.advanceTimersByTimeAsync(199);
+        expect(read).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(read).toHaveBeenCalledTimes(3);
+        await vi.advanceTimersByTimeAsync(50);
+        expect(read).toHaveBeenCalledTimes(4);
+        expect(warnings()).toHaveLength(2);
+        await controller.disconnectRtt();
     });
 
     it('finalizes an owned unplug during connection without publishing the pending session', async () => {

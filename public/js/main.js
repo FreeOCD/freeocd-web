@@ -45,6 +45,8 @@ let baseDeviceStatus = 'No device connected';
 const dom = {
     disclaimerModal: document.getElementById('disclaimerModal'),
     mainContent: document.getElementById('mainContent'),
+    appTitle: document.getElementById('appTitle'),
+    appFooter: document.getElementById('appFooter'),
     btnAgree: document.getElementById('btnAgree'),
     connectionMethod: document.getElementById('connectionMethod'),
     targetSelect: document.getElementById('targetSelect'),
@@ -305,6 +307,12 @@ function updateStepPreview() {
 // Event Handlers
 // =============================================================================
 
+function hideDisclaimer() {
+    dom.disclaimerModal.classList.add('hidden');
+    dom.mainContent.inert = false;
+    dom.appFooter.inert = false;
+}
+
 function checkDisclaimerConsent() {
     const STORAGE_KEY = 'freeocd_disclaimer_accepted';
     const CONSENT_DURATION_DAYS = 30;
@@ -317,8 +325,7 @@ function checkDisclaimerConsent() {
 
             if (daysSinceConsent < CONSENT_DURATION_DAYS) {
                 // Valid consent within 30 days
-                dom.disclaimerModal.classList.add('hidden');
-                dom.mainContent.classList.remove('disabled');
+                hideDisclaimer();
                 return true;
             }
             // Consent expired, remove it
@@ -337,8 +344,8 @@ function onDisclaimerAccept() {
         timestamp: Date.now()
     }));
 
-    dom.disclaimerModal.classList.add('hidden');
-    dom.mainContent.classList.remove('disabled');
+    hideDisclaimer();
+    dom.appTitle.focus();
 }
 
 async function onTargetChange() {
@@ -452,7 +459,7 @@ function getSelectDeviceOptions() {
 
 async function init() {
     // Check if user has already accepted disclaimer
-    checkDisclaimerConsent();
+    if (!checkDisclaimerConsent()) dom.btnAgree.focus();
 
     // Restore + persist UI settings declaratively
     bindPersistedSettings([

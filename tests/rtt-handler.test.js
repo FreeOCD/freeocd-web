@@ -1,0 +1,99 @@
+import { describe, expect, it, vi } from 'vitest';
+import { RTTHandler } from '../public/js/core/rtt-handler.js';
+
+const CONTROL = 0x20000000;
+const BUFFER = 0x20010000;
+
+function setup({ up = [], down = [] } = {}) {
+    const block = new ArrayBuffer(256);
+    new Uint8Array(block).set(new TextEncoder().encode('SEGGER RTT'));
+    const view = new DataView(block);
+    view.setUint32(16, up.length, true);
+    view.setUint32(20, down.length, true);
+    [...up, ...down].forEach(({ address = BUFFER, size = 8, wr = 0, rd = 0 }, index) => {
+        const offset = 24 + index * 24;
+        view.setUint32(offset + 4, address, true);
+        view.setUint32(offset + 8, size, true);
+        view.setUint32(offset + 12, wr, true);
+        view.setUint32(offset + 16, rd, true);
+    });
+    const processor = {
+        readBlock: vi.fn().mockResolvedValue(new Uint32Array(block)),
+        readMem32: vi.fn(async address => view.getUint32(address - CONTROL, true)),
+        writeMem32: vi.fn(async (address, value) => view.setUint32(address - CONTROL, value, true)),
+        readBytes: vi.fn(async (_, length) => new Uint8Array(length)),
+        writeMem8: vi.fn()
+    };
+    return { handler: new RTTHandler(processor, { scanBlockSize: block.byteLength }), processor };
+}
+
+describe('RTT buffer descriptors', () => {
+    it.each([
+        { size: 0 },
+        { size: 1024 * 1024 + 1 },
+        { address: 0xfffffff9, size: 8 }
+    ])('rejects malformed descriptors: %j', async descriptor => {
+        const { handler, processor } = setup({ up: [{}], down: [descriptor] });
+        await expect(handler.init()).rejects.toThrow('RTT down buffer 0 has invalid address or size');
+        expect(handler.getBufferInfo()).toBeNull();
+        expect(processor.readBytes).not.toHaveBeenCalled();
+    });
+
+    it('skips unused slots and allows a buffer ending at the address-space boundary', async () => {
+        const { handler } = setup({ up: [{ address: 0xfffffff8, size: 8 }], down: [{ address: 0, size: 0 }] });
+        await expect(handler.init()).resolves.toBe(1);
+        expect(handler.getBufferInfo()).toMatchObject({ pBuffer: 0xfffffff8, SizeOfBuffer: 8 });
+        expect(handler.getBufferInfo(0, false)).toBeNull();
+    });
+
+    it('does not initialize without active buffers', async () => {
+        const { handler } = setup({ up: [{ address: 0, size: 0 }] });
+        await expect(handler.init()).resolves.toBe(-1);
+    });
+});
+
+describe('RTT down ring', () => {
+    it.each([
+        { wr: 0, rd: 0, free: 7, offset: 7 },
+        { wr: 4, rd: 2, free: 5, offset: 1 },
+        { wr: 7, rd: 0, free: 0, offset: 7 },
+        { wr: 2, rd: 3, free: 0, offset: 2 },
+        { wr: 2, rd: 6, free: 3, offset: 5 }
+    ])('reserves the sentinel with write/read offsets $wr/$rd', async ({ wr, rd, free, offset }) => {
+        const { handler, processor } = setup({ down: [{ wr, rd }] });
+        await handler.init();
+        await expect(handler.write(0, new Uint8Array(free + 1))).resolves.toBe(-1);
+        expect(processor.writeMem8).not.toHaveBeenCalled();
+        expect(processor.writeMem32).not.toHaveBeenCalled();
+
+        if (free) {
+            await expect(handler.write(0, new Uint8Array(free))).resolves.toBe(free);
+            expect(processor.writeMem8.mock.calls.map(([address]) => address))
+                .toEqual(Array.from({ length: free }, (_, i) => BUFFER + (wr + i) % 8));
+            expect(processor.writeMem32).toHaveBeenCalledExactlyOnceWith(CONTROL + 24 + 12, offset);
+            await expect(handler.write(0, Uint8Array.of(1))).resolves.toBe(-1);
+        }
+    });
+});
+
+describe('RTT up ring', () => {
+    it.each([
+        { wr: 200000, rd: 100, reads: [[BUFFER + 100, 65536]], offset: 65636 },
+        { wr: 100000, rd: 199901, reads: [[BUFFER + 199901, 100], [BUFFER, 65436]], offset: 65436 }
+    ])('caps the chunk and advances only by the bytes read ($wr/$rd)', async ({ wr, rd, reads, offset }) => {
+        const { handler, processor } = setup({ up: [{ size: 200001, wr, rd }] });
+        await handler.init();
+        const data = await handler.read();
+        expect(data).toHaveLength(65536);
+        expect(processor.readBytes.mock.calls).toEqual(reads);
+        expect(processor.writeMem32).toHaveBeenCalledExactlyOnceWith(CONTROL + 24 + 16, offset);
+    });
+
+    it('leaves an empty ring untouched', async () => {
+        const { handler, processor } = setup({ up: [{}] });
+        await handler.init();
+        await expect(handler.read()).resolves.toHaveLength(0);
+        expect(processor.readBytes).not.toHaveBeenCalled();
+        expect(processor.writeMem32).not.toHaveBeenCalled();
+    });
+});

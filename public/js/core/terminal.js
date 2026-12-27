@@ -5,6 +5,8 @@
  * Simple Terminal UI for RTT communication
  * Provides input/output interface without external dependencies
  */
+const MAX_TOTAL_CHARS = 200000;
+
 export class Terminal {
     /**
      * Create a new Terminal instance
@@ -23,6 +25,7 @@ export class Terminal {
         this.lineBuffer = '';
         this.output = [];
         this.maxOutputLines = options.maxOutputLines || 1000;
+        this.totalChars = 0;
     }
 
     /**
@@ -74,27 +77,33 @@ export class Terminal {
     }
 
     write(data, type = 'output') {
-        const line = document.createElement('div');
+        const line = document.createElement('span');
         line.className = `terminal-line terminal-${type}`;
-        line.textContent = data;
+        line.textContent = data.slice(-MAX_TOTAL_CHARS);
         this.outputElement.appendChild(line);
+        this.totalChars += line.textContent.length;
 
-        // Keep output buffer limited
-        while (this.outputElement.children.length > this.maxOutputLines) {
-            this.outputElement.removeChild(this.outputElement.firstChild);
+        while (this.outputElement.children.length > this.maxOutputLines || this.totalChars > MAX_TOTAL_CHARS) {
+            const oldest = this.outputElement.firstChild;
+            this.totalChars -= oldest.textContent.length;
+            this.outputElement.removeChild(oldest);
         }
 
         this.outputElement.scrollTop = this.outputElement.scrollHeight;
     }
 
     clear() {
-        this.outputElement.innerHTML = '';
+        this.outputElement.replaceChildren();
+        this.totalChars = 0;
         this.onClear();
     }
 
+    getText() {
+        return this.outputElement.textContent;
+    }
+
     saveLog() {
-        const text = this.outputElement.innerText;
-        this.onSave(text);
+        this.onSave(this.getText());
     }
 
     updateBufferInfo(info) {
