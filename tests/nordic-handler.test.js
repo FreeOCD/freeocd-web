@@ -17,6 +17,50 @@ afterEach(() => {
 });
 
 describe('Nordic required steps', () => {
+    it.each([undefined, { type: 'unknown' }])('rejects an unsupported flash controller before erase or programming (%j)', async flashController => {
+        const handler = new NordicHandler({ ...target, flashController }, vi.fn());
+        expect(() => handler.validateFirmware(Uint8Array.of(1), 0)).toThrow('Unsupported flash controller type');
+        await expect(handler.recover({}, vi.fn())).rejects.toThrow('Unsupported flash controller type');
+        await expect(handler.flash({}, Uint8Array.of(1), 0, vi.fn())).rejects.toThrow('Unsupported flash controller type');
+        expect(readAPReg).not.toHaveBeenCalled();
+        expect(writeAPReg).not.toHaveBeenCalled();
+        expect(rawDapTransferWrite).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        [0, 1, false, 'NVMC not ready after timeout'],
+        [1, 1, true, 'Transfer response FAULT'],
+        [1, 2, false, 'NVMC CONFIG did not confirm WEN'],
+        [1, 1, false, null]
+    ])('programs through NVMC only after successful CONFIG, READY, and WEN (%i, %i, %s)', async (ready, config, fault, error) => {
+        vi.useFakeTimers();
+        try {
+            const base = 0x4001e000;
+            const configAddress = base + 0x504;
+            const handler = new NordicHandler({ ...target, flashController: { type: 'nvmc', base: '0x4001e000' } }, vi.fn());
+            const transport = { read: vi.fn(), write: vi.fn() };
+            const readMem32 = vi.fn(async (address) => address === configAddress ? config : ready);
+            const dap = { proxy: { transferBlock: vi.fn(), transport }, readMem32 };
+            if (fault) {
+                for (let i = 0; i < 3; i++) rawDapTransferWrite.mockResolvedValueOnce(true);
+                rawDapTransferWrite.mockRejectedValueOnce(new Error(error));
+            }
+            const programming = handler.flash(dap, Uint8Array.of(1), 0, vi.fn());
+            const check = error ? expect(programming).rejects.toThrow(error) : expect(programming).resolves.toBeUndefined();
+            await vi.runAllTimersAsync();
+            await check;
+
+            const operations = rawDapTransferWrite.mock.calls.flatMap(([, writes]) => writes);
+            const addressWrites = operations.filter(op => op.port === 1 && op.register === 4);
+            expect(addressWrites.map(op => op.value)).toEqual(error ? [configAddress] : [configAddress, 0]);
+            expect(operations.filter(op => op.port === 1 && op.register === 12).map(op => op.value))
+                .toEqual(error ? [1] : [1, 0xffffff01]);
+            if (!fault && ready) expect(readMem32).toHaveBeenLastCalledWith(configAddress);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it.each([undefined, 1])('does not write ERASEALL when the CTRL-AP IDR is %s', async (idr) => {
         readAPReg.mockResolvedValueOnce(idr);
         await expect(new NordicHandler(target, vi.fn()).recover({}, vi.fn())).rejects.toThrow('mass erase aborted');

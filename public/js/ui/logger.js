@@ -4,9 +4,12 @@
 
 import { MAX_LOG_LINES } from '../core/constants.js';
 
+const MAX_MESSAGE_CHARS = 8192;
+const MAX_TOTAL_CHARS = 200000;
 let logEl = null;
 let containerEl = null;
 let shouldAutoScroll = () => true;
+let totalChars = 0;
 
 /**
  * Initialize the logger with its DOM elements
@@ -18,6 +21,7 @@ let shouldAutoScroll = () => true;
 export function initLogger({ element, container, autoScroll }) {
     logEl = element;
     containerEl = container;
+    totalChars = element?.textContent.length ?? 0;
     if (autoScroll) {
         shouldAutoScroll = autoScroll;
     }
@@ -33,11 +37,17 @@ export function log(message, type = 'info') {
     const timestamp = new Date().toLocaleTimeString();
     const span = document.createElement('span');
     span.className = `log-${type}`;
-    span.textContent = `[${timestamp}] ${message}\n`;
+    const line = `[${timestamp}] ${message}`;
+    span.textContent = line.length >= MAX_MESSAGE_CHARS
+        ? line.slice(0, MAX_MESSAGE_CHARS - 2) + '…\n'
+        : line + '\n';
     logEl.appendChild(span);
+    totalChars += span.textContent.length;
 
-    while (logEl.children.length > MAX_LOG_LINES) {
-        logEl.removeChild(logEl.firstChild);
+    while (logEl.children.length > MAX_LOG_LINES || totalChars > MAX_TOTAL_CHARS) {
+        const oldest = logEl.firstChild;
+        totalChars -= oldest.textContent.length;
+        logEl.removeChild(oldest);
     }
 
     if (containerEl && shouldAutoScroll()) {
@@ -48,6 +58,7 @@ export function log(message, type = 'info') {
 /** Clear all log lines */
 export function clearLog() {
     if (logEl) {
-        logEl.innerHTML = '';
+        logEl.replaceChildren();
+        totalChars = 0;
     }
 }
