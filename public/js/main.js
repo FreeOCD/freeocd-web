@@ -57,10 +57,11 @@ const dom = {
     connectionMethod: document.getElementById('connectionMethod'),
     targetSelect: document.getElementById('targetSelect'),
     hexFile: document.getElementById('hexFile'),
+    firmwarePicker: document.getElementById('firmwarePicker'),
+    firmwareDetails: document.getElementById('firmwareDetails'),
     verifyCheckbox: document.getElementById('verifyCheckbox'),
     verifyRow: document.getElementById('verifyRow'),
     skipProbeCheckCheckbox: document.getElementById('skipProbeCheckCheckbox'),
-    skipProbeCheckRow: document.getElementById('skipProbeCheckRow'),
     unknownProbeWarning: document.getElementById('unknownProbeWarning'),
     probeFiltersWarning: document.getElementById('probeFiltersWarning'),
     autoScrollCheckbox: document.getElementById('autoScrollCheckbox'),
@@ -194,20 +195,22 @@ function setButtonsEnabled(enabled) {
     dom.hexFile.disabled = !hasTargets || currentLock === 'FLASH' || currentLock === 'RECOVER';
 
     // Flash requires both a target and a firmware file.
-    dom.btnFlash.disabled = !enabled || !canSelect || !hasTarget || !hasFirmware
+    dom.btnFlash.disabled = !enabled || !canSelect || !hasTarget || !hasFirmware || !targetManager.hasCapability('flash')
         || firmwareCompatibilityError !== null || currentLock !== null;
     // Recover performs a mass erase and does not consume the firmware file, so
     // it must stay available whenever a recover-capable target is selected.
-    dom.btnRecover.disabled = !enabled || !canSelect || !hasTarget || currentLock !== null;
+    dom.btnRecover.disabled = !enabled || !canSelect || !hasTarget || !targetManager.hasCapability('recover') || currentLock !== null;
 
     updateRttButton(currentLock);
 }
 
 function updateRttButton(currentLock) {
     const isConnected = stateManager.getState().isRttConnected;
+    const canCancel = rttController.canCancelConnect();
     dom.rttSection.classList.toggle('hidden', !isConnected && !targetManager.hasCapability('rtt'));
-    dom.rttConnectBtn.disabled = !WebUSBTransport.isSupported() || rttController.isTransitioning()
-        || (!isConnected && !canSelectProbe())
+    dom.rttConnectBtn.textContent = canCancel ? 'Cancel RTT Connection' : isConnected ? '⏹️ Disconnect RTT' : '▶️ Connect RTT';
+    dom.rttConnectBtn.disabled = !WebUSBTransport.isSupported() || (rttController.isTransitioning() && !canCancel)
+        || (!isConnected && !canCancel && !canSelectProbe())
         || currentLock === 'FLASH' || currentLock === 'RECOVER';
 }
 
@@ -216,8 +219,8 @@ function updateUtilityButtons() {
     const connected = state.isRttConnected && rttController.hasProcessor();
     const currentLock = operationLock.getCurrentLock();
 
-    dom.btnSoftReset.disabled = !connected;
-    dom.btnHardReset.disabled = !connected;
+    dom.btnSoftReset.disabled = !connected || rttController.isResetting();
+    dom.btnHardReset.disabled = !connected || rttController.isResetting();
     dom.btnReadDeviceId.disabled = !connected;
     dom.btnHalt.disabled = !connected;
     dom.btnResume.disabled = !connected;
@@ -261,43 +264,23 @@ stateManager.on('stateChange', (_state) => {
     updateUtilityButtons();
 });
 
-stateManager.on('rttConnected', () => {
-    dom.rttConnectBtn.textContent = '⏹️ Disconnect RTT';
-});
-
-stateManager.on('rttDisconnected', () => {
-    dom.rttConnectBtn.textContent = '▶️ Connect RTT';
-});
-
 // =============================================================================
 // Step Preview (before execution)
 // =============================================================================
 
 // Toggle target-capability-dependent UI elements.
 //
-// The entire Flasher section, Recover button, Verify checkbox row, and the
-// entire RTT section are shown only when the currently loaded target declares
-// the matching capability. If no target is loaded, `getCapabilities()` returns
-// the default `['flash']` fallback, so the Flasher section stays visible (with
-// the Flash button kept disabled via setButtonsEnabled() until both a target
-// and a firmware file are selected) while the Recover button, Verify row, and
-// RTT section remain hidden.
 function applyCapabilityGates() {
     const hasFlash = targetManager.hasCapability('flash');
     const hasRecover = targetManager.hasCapability('recover');
     const hasVerify = targetManager.hasCapability('verify');
 
-    // All four DOM references are looked up at import time; they may be null if
-    // the HTML is restructured, so guard each access consistently.
-    if (dom.flasherSection) {
-        dom.flasherSection.classList.toggle('hidden', !hasFlash);
-    }
-    if (dom.btnRecover) {
-        dom.btnRecover.classList.toggle('hidden', !hasRecover);
-    }
-    if (dom.verifyRow) {
-        dom.verifyRow.classList.toggle('hidden', !hasVerify);
-    }
+    dom.flasherSection.classList.toggle('hidden', !hasFlash && !hasRecover);
+    dom.firmwarePicker.classList.toggle('hidden', !hasFlash);
+    dom.firmwareDetails.classList.toggle('hidden', !hasFlash);
+    dom.btnFlash.classList.toggle('hidden', !hasFlash);
+    dom.btnRecover.classList.toggle('hidden', !hasRecover);
+    dom.verifyRow.classList.toggle('hidden', !hasFlash || !hasVerify);
     updateRttButton(operationLock.getCurrentLock());
 }
 
@@ -307,7 +290,9 @@ function updateStepPreview() {
 
     // Build preview for Flash operation
     let steps;
-    if (firmwareCompatibilityError) {
+    if (!targetManager.hasCapability('flash')) {
+        steps = ['Recover erases all firmware on the target'];
+    } else if (firmwareCompatibilityError) {
         steps = [firmwareCompatibilityError];
     } else if (hasFile) {
         steps = verify ? FLASH_STEPS_VERIFY : FLASH_STEPS_NO_VERIFY;
@@ -320,7 +305,8 @@ function updateStepPreview() {
 
 function revalidateFirmware() {
     firmwareCompatibilityError = null;
-    if (!parsedFirmware || targetManager.currentTarget?.id !== dom.targetSelect.value) return;
+    if (!parsedFirmware || targetManager.currentTarget?.id !== dom.targetSelect.value ||
+        !targetManager.hasCapability('flash')) return;
 
     try {
         const handler = targetManager.createHandler(log);
@@ -498,9 +484,6 @@ function loadFirmwareFile(file) {
     reader.readAsText(file);
 }
 
-// Toggle the "probe identification checks disabled" warning box shown above
-// the Steps preview. The warning is only relevant when the skip-probe-check
-// checkbox is enabled; otherwise it stays hidden.
 function updateUnknownProbeWarning() {
     if (!dom.unknownProbeWarning || !dom.skipProbeCheckCheckbox) return;
     const enabled = dom.skipProbeCheckCheckbox.checked;
@@ -533,10 +516,6 @@ async function init() {
     // Restore + persist UI settings declaratively
     bindPersistedSettings([
         { element: dom.verifyCheckbox, key: 'freeocd_verify', kind: 'checkbox', onChange: updateStepPreview },
-        { element: dom.skipProbeCheckCheckbox, key: 'freeocd_skip_probe_check', kind: 'checkbox', onChange: () => {
-            updateUnknownProbeWarning();
-            setButtonsEnabled(true);
-        } },
         { element: dom.autoScrollCheckbox, key: 'freeocd_autoscroll', kind: 'checkbox' },
         { element: dom.connectionMethod, key: 'freeocd_connection_method', kind: 'value' },
         { element: dom.rttScanStart, key: 'freeocd_rtt_scan_start', kind: 'value', normalize: normalizeRttScanStart },
@@ -550,6 +529,12 @@ async function init() {
         { element: dom.swjPinWait, key: 'freeocd_swj_pin_wait', kind: 'value' },
         { element: dom.swjClock, key: 'freeocd_swj_clock', kind: 'value' }
     ]);
+    dom.skipProbeCheckCheckbox.checked = false;
+    dom.skipProbeCheckCheckbox.addEventListener('change', () => {
+        if (probeFiltersAvailable) storage.set('freeocd_skip_available_probe_filters', dom.skipProbeCheckCheckbox.checked);
+        updateUnknownProbeWarning();
+        setButtonsEnabled(true);
+    });
     updateUnknownProbeWarning();
 
     bindCollapsible(dom.rttSettingsToggle, dom.rttSettingsContent, 'freeocd_rtt_settings_collapsed');
@@ -612,7 +597,7 @@ async function init() {
     // RTT events
     dom.rttConnectBtn.addEventListener('click', async () => {
         try {
-            if (stateManager.getState().isRttConnected) {
+            if (stateManager.getState().isRttConnected || rttController.canCancelConnect()) {
                 await rttController.disconnectRtt();
             } else {
                 await rttController.connectRtt();
@@ -651,6 +636,8 @@ async function initProbeFilters() {
         const probeFilters = await loadProbeFilters('./targets');
         targetManager.setProbeFilters(probeFilters);
         probeFiltersAvailable = true;
+        dom.skipProbeCheckCheckbox.checked ||= storage.get('freeocd_skip_available_probe_filters') === 'true';
+        updateUnknownProbeWarning();
         const ids = probeFilters.map(f => '0x' + f.vendorId.toString(16).toUpperCase().padStart(4, '0')).join(', ');
         log(`Probe filters loaded: ${ids}`, 'info');
         setButtonsEnabled(true);

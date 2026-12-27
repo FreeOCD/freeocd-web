@@ -84,6 +84,48 @@ afterEach(() => {
 });
 
 describe('RTT lifecycle', () => {
+    it.each(['reset', 'scan'])('times out the initial %s, cleans up, and ignores its result after reconnect', async stage => {
+        const pending = Promise.withResolvers();
+        const { controller, ctx, processor, close } = setup(vi.fn().mockResolvedValue(device), { connectStageTimeoutMs: 25 });
+        globalThis.DAPjs.WebUSB = class { open() {} close = close; };
+        globalThis.DAPjs.CortexM = class {
+            constructor(transport) {
+                processor.connect.mockImplementation(() => transport.open());
+                return processor;
+            }
+        };
+        if (stage === 'reset') processor.softReset.mockReturnValueOnce(pending.promise);
+        else initRtt.mockReturnValueOnce(pending.promise);
+
+        const first = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(stage === 'scan' ? RTT_RESET_SETTLE_MS : 0);
+        expect(controller.canCancelConnect()).toBe(true);
+        await vi.advanceTimersByTimeAsync(25);
+        await first;
+        expect(ctx.updateStatus).toHaveBeenLastCalledWith('RTT connection failed', false, false);
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('timed out after 25 ms'), 'error');
+        expect(close).toHaveBeenCalledOnce();
+        expect(operationLock.isAnyLocked()).toBe(false);
+        if (stage === 'scan') {
+            expect(initRtt.mock.calls[0][0].aborted).toBe(true);
+            expect(processor.resume).toHaveBeenCalledOnce();
+            expect(processor.resume).toHaveBeenCalledBefore(close);
+        } else {
+            expect(processor.halt).not.toHaveBeenCalled();
+            expect(processor.resume).not.toHaveBeenCalled();
+        }
+
+        const second = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(RTT_RESET_SETTLE_MS);
+        await second;
+        pending.resolve(1);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(ctx.stateManager.getState().isRttConnected).toBe(true);
+        expect(enable).toHaveBeenCalledOnce();
+        expect(close).toHaveBeenCalledOnce();
+        await controller.disconnectRtt();
+    });
+
     it('times out a hung poll, drops queued work, and ignores its late result after reconnect', async () => {
         const { controller, ctx, processor, close } = setup(vi.fn().mockResolvedValue(device), { operationTimeoutMs: 25 });
         const pending = Promise.withResolvers();
@@ -209,10 +251,16 @@ describe('RTT lifecycle', () => {
             terminalOptions.mock.lastCall[0].onSend('x\n')
         ];
         expect(order).toEqual(['health']);
+        expect(controller.isResetting()).toBe(true);
         health.resolve(4);
         await vi.advanceTimersByTimeAsync(2 * RTT_RESET_SETTLE_MS);
         await Promise.all(ops);
-        expect(order).toEqual(['health', 'poll', 'memory', 'soft reset', 'hard reset', 'send']);
+        expect(order).toEqual(['health', 'poll', 'memory', 'soft reset', 'send']);
+        expect(controller.isResetting()).toBe(false);
+        const hardReset = controller.performHardReset();
+        await vi.advanceTimersByTimeAsync(RTT_RESET_SETTLE_MS);
+        await hardReset;
+        expect(order).toEqual(['health', 'poll', 'memory', 'soft reset', 'send', 'hard reset']);
         expect(maxActive).toBe(1);
         await controller.disconnectRtt();
     });
@@ -369,6 +417,82 @@ describe('RTT lifecycle', () => {
         expect(processor.readBytes).toHaveBeenCalledExactlyOnceWith(0xFFFFFFFF, 1);
         expect(processor.writeMem8).toHaveBeenCalledExactlyOnceWith(0xFFFFFFFF, 1);
         await controller.disconnectRtt();
+    });
+
+    it('accepts only complete in-range SWJ values', async () => {
+        const { controller, ctx: { dom }, processor } = setup(vi.fn().mockResolvedValue(device));
+        processor.swjPins = vi.fn().mockResolvedValue(0);
+        processor.swjClock = vi.fn();
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(RTT_RESET_SETTLE_MS);
+        await connecting;
+        Object.assign(dom, { swjPinOutput: { value: '0xFF' }, swjPinSelect: { value: '0' },
+            swjPinWait: { value: '0' }, swjClock: { value: '1' } });
+        for (const field of ['swjPinOutput', 'swjPinSelect', 'swjPinWait']) {
+            const original = dom[field].value;
+            for (const value of ['', ' ', '-1', '100junk', '1e6', field === 'swjPinWait' ? '3000001' : '100']) {
+                dom[field].value = value;
+                await controller.controlSwjPins();
+            }
+            dom[field].value = original;
+        }
+        for (const value of ['', ' ', '-1', '1e6', '100junk', '4294967296', '0']) {
+            dom.swjClock.value = value;
+            await controller.setSwjClock();
+        }
+        expect(processor.swjPins).not.toHaveBeenCalled();
+        expect(processor.swjClock).not.toHaveBeenCalled();
+        await controller.controlSwjPins();
+        dom.swjPinWait.value = '3000000';
+        await controller.controlSwjPins();
+        expect(processor.swjPins.mock.calls).toEqual([[255, 0, 0], [255, 0, 3000000]]);
+        dom.swjClock.value = '1';
+        await controller.setSwjClock();
+        dom.swjClock.value = '4294967295';
+        await controller.setSwjClock();
+        expect(processor.swjClock.mock.calls).toEqual([[1], [4294967295]]);
+        await controller.disconnectRtt();
+    });
+
+    it('outputs all 4096 memory read bytes in address-prefixed rows', async () => {
+        const { controller, ctx: { dom }, processor } = setup(vi.fn().mockResolvedValue(device));
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(RTT_RESET_SETTLE_MS);
+        await connecting;
+        dom.memReadLength = { value: '4096' };
+        dom.memReadAddress = { value: 'FFFFF000' };
+        processor.readBytes.mockResolvedValue(Uint8Array.from({ length: 4096 }, (_, i) => i));
+        await controller.readMemory();
+        const rows = log.mock.calls.map(([message]) => message).filter(message => /^0x/.test(message));
+        expect(rows).toHaveLength(256);
+        expect(rows[0]).toBe('0xFFFFF000: 00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F');
+        expect(rows.at(-1)).toBe('0xFFFFFFF0: F0 F1 F2 F3 F4 F5 F6 F7 F8 F9 FA FB FC FD FE FF');
+        await controller.disconnectRtt();
+    });
+
+    it.each(['error', 'timeout'])('bounds writes and reports a partial write on %s', async mode => {
+        const { controller, ctx: { dom }, processor } = setup(vi.fn().mockResolvedValue(device), { operationTimeoutMs: 25 });
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(RTT_RESET_SETTLE_MS);
+        await connecting;
+        dom.memWriteAddress = { value: '20000000' };
+        dom.memWriteData = { value: 'AB '.repeat(4097) };
+        await controller.writeMemory();
+        expect(processor.writeMem8).not.toHaveBeenCalled();
+        dom.memWriteData.value = 'AB '.repeat(4096);
+        const pending = Promise.withResolvers();
+        processor.writeMem8.mockResolvedValueOnce();
+        if (mode === 'error') processor.writeMem8.mockRejectedValueOnce(new Error('Transfer failed'));
+        else processor.writeMem8.mockReturnValueOnce(pending.promise);
+        const writing = controller.writeMemory();
+        await vi.advanceTimersByTimeAsync(25);
+        await writing;
+        await controller.disconnectRtt();
+        pending.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(processor.writeMem8.mock.calls).toEqual([[0x20000000, 0xAB], [0x20000001, 0xAB]]);
+        const warnings = log.mock.calls.filter(([message]) => message.startsWith('Memory write interrupted:'));
+        expect(warnings).toEqual([['Memory write interrupted: 1/4096 bytes confirmed written; last transfer status is uncertain.', 'warning']]);
     });
 
     it('does nothing when disconnected and no session owns the USB device', async () => {

@@ -101,6 +101,7 @@ export class RTTHandler {
             if (readStart + wordCount * 4 > 0x100000000) return null;
             signal?.throwIfAborted();
             const words = await this.processor.readBlock(readStart, wordCount);
+            signal?.throwIfAborted();
             return new DataView(words.buffer, words.byteOffset + leadingBytes, words.byteLength - leadingBytes);
         };
         let dv = data.byteLength < 24
