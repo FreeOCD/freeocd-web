@@ -9,9 +9,9 @@
 </head>
 <body>
     <!-- Disclaimer Modal -->
-    <div class="modal-overlay" id="disclaimerModal">
+    <div class="modal-overlay" id="disclaimerModal" role="dialog" aria-modal="true" aria-labelledby="disclaimerTitle">
         <div class="modal-content">
-            <h2>Disclaimer / At Your Own Risk</h2>
+            <h2 id="disclaimerTitle">Disclaimer / At Your Own Risk</h2>
             <p>By using this tool, you acknowledge and agree to the following:</p>
             <ul>
                 <li>This tool is provided "AS IS" without warranty of any kind.</li>
@@ -24,8 +24,8 @@
         </div>
     </div>
 
-    <div class="container main-content disabled" id="mainContent">
-        <h1>FreeOCD WebDebugger</h1>
+    <div class="container main-content" id="mainContent" inert>
+        <h1 id="appTitle" tabindex="-1">FreeOCD WebDebugger</h1>
         <p class="subtitle">A browser-based open-source debugger for ARM microcontrollers using WebUSB and CMSIS-DAP.</p>
 
         <!-- Configuration Section -->
@@ -262,15 +262,15 @@
         </div>
     </div>
 
-    <footer>
+    <footer id="appFooter" inert>
         <p>Powered by <a href="https://github.com/ARMmbed/dapjs" target="_blank">DAP.js</a> (MIT License)</p>
-        <p style="margin-top: 15px;">
+        <p class="footer-spaced">
             <a href="https://github.com/FreeOCD/freeocd-web" target="_blank">Source Code on GitHub</a>
         </p>
-        <p style="margin-top: 15px;">
+        <p class="footer-spaced">
             <a href="https://deepwiki.com/FreeOCD/freeocd-web" target="_blank">Ask DeepWiki</a>
         </p>
-        <p style="margin-top: 15px; font-size: 11px; color: #555;">
+        <p class="footer-spaced footer-licenses">
             <strong>Licenses:</strong><br>
             FreeOCD WebDebugger - BSD 3-Clause License<br>
             DAP.js - <a href="lib/dapjs-LICENSE.txt" target="_blank">MIT License</a>, Copyright (c) Arm Limited 2018, Microsoft Corporation

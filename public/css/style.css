@@ -875,6 +875,15 @@ footer p {
     margin: 10px 0;
 }
 
+.footer-spaced {
+    margin-top: 15px;
+}
+
+.footer-licenses {
+    font-size: 11px;
+    color: #555;
+}
+
 footer a {
     color: #10b981;
     text-decoration: none;
@@ -952,8 +961,7 @@ footer a:hover {
     background-color: #f87171;
 }
 
-.main-content.disabled {
-    pointer-events: none;
+.main-content[inert] {
     opacity: 0.3;
 }
 

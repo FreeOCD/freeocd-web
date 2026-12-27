@@ -4,6 +4,9 @@
 // Portions of this file are derived from dapjs/examples/rtt/rtt.js
 // (MIT License, Copyright (C) 2021 Ciro Cattuto)
 
+const MAX_BUFFER_SIZE = 1024 * 1024;
+const MAX_READ_CHUNK = 65536;
+
 /**
  * RTT (Real-Time Transfer) Handler
  * Implements SEGGER RTT protocol for bidirectional communication
@@ -99,34 +102,35 @@ export class RTTHandler {
 
         console.log(`RTT: ${this.numBufUp} up buffers, ${this.numBufDown} down buffers`);
 
-        // Up-buffers (target to host)
-        for (let bufIndex = 0; bufIndex < this.numBufUp; bufIndex++) {
-            const bufOffset = 24 + bufIndex * 24;
-            this.bufUp[bufIndex] = {};
-            const rttBuf = this.bufUp[bufIndex];
-            rttBuf.bufAddr = this.rttCtrlAddr + bufOffset;
-            rttBuf.pBuffer = dv.getUint32(bufOffset + 4, true);
-            rttBuf.SizeOfBuffer = dv.getUint32(bufOffset + 8, true);
-            rttBuf.WrOff = dv.getUint32(bufOffset + 12, true);
-            rttBuf.RdOff = dv.getUint32(bufOffset + 16, true);
-            rttBuf.Flags = dv.getUint32(bufOffset + 20, true);
+        let activeBuffers = 0;
+        for (let index = 0; index < this.numBufUp + this.numBufDown; index++) {
+            const isUp = index < this.numBufUp;
+            const bufIndex = isUp ? index : index - this.numBufUp;
+            const bufOffset = 24 + index * 24;
+            const buffers = isUp ? this.bufUp : this.bufDown;
+            const pBuffer = dv.getUint32(bufOffset + 4, true);
+            const SizeOfBuffer = dv.getUint32(bufOffset + 8, true);
+
+            // SEGGER leaves unused channel slots zeroed.
+            if (!pBuffer && !SizeOfBuffer) continue;
+            if (!pBuffer || !SizeOfBuffer || SizeOfBuffer > MAX_BUFFER_SIZE || pBuffer + SizeOfBuffer > 0x100000000) {
+                throw new Error(`RTT ${isUp ? 'up' : 'down'} buffer ${bufIndex} has invalid address or size`);
+            }
+
+            buffers[bufIndex] = {
+                bufAddr: this.rttCtrlAddr + bufOffset,
+                pBuffer,
+                SizeOfBuffer,
+                WrOff: dv.getUint32(bufOffset + 12, true),
+                RdOff: dv.getUint32(bufOffset + 16, true),
+                Flags: dv.getUint32(bufOffset + 20, true)
+            };
+            activeBuffers++;
         }
 
-        // Down-buffers (host to target)
-        for (let bufIndex = 0; bufIndex < this.numBufDown; bufIndex++) {
-            const bufOffset = 24 + (this.numBufUp + bufIndex) * 24;
-            this.bufDown[bufIndex] = {};
-            const rttBuf = this.bufDown[bufIndex];
-            rttBuf.bufAddr = this.rttCtrlAddr + bufOffset;
-            rttBuf.pBuffer = dv.getUint32(bufOffset + 4, true);
-            rttBuf.SizeOfBuffer = dv.getUint32(bufOffset + 8, true);
-            rttBuf.WrOff = dv.getUint32(bufOffset + 12, true);
-            rttBuf.RdOff = dv.getUint32(bufOffset + 16, true);
-            rttBuf.Flags = dv.getUint32(bufOffset + 20, true);
-        }
-
+        if (!activeBuffers) return -1;
         this.isInitialized = true;
-        return this.numBufUp + this.numBufDown;
+        return activeBuffers;
     }
 
     toHexString(byteArray) {
@@ -160,23 +164,24 @@ export class RTTHandler {
             throw new Error(`RTT up buffer ${bufId} has corrupt offsets (WrOff=${buf.WrOff}, RdOff=${buf.RdOff}, size=${buf.SizeOfBuffer})`);
         }
 
-        if (buf.WrOff > buf.RdOff) {
-            const data = await this.processor.readBytes(buf.pBuffer + buf.RdOff, buf.WrOff - buf.RdOff);
-            buf.RdOff = buf.WrOff;
-            await this.processor.writeMem32(buf.bufAddr + 16, buf.RdOff);
-            return data;
-        } else if (buf.WrOff < buf.RdOff) {
-            const data1 = await this.processor.readBytes(buf.pBuffer + buf.RdOff, buf.SizeOfBuffer - buf.RdOff);
-            const data2 = await this.processor.readBytes(buf.pBuffer, buf.WrOff);
-            const data = new Uint8Array(data1.length + data2.length);
-            data.set(data1, 0);
-            data.set(data2, data1.length);
-            buf.RdOff = buf.WrOff;
-            await this.processor.writeMem32(buf.bufAddr + 16, buf.RdOff);
-            return data;
-        } else {
-            return new Uint8Array(0);
+        const used = (buf.WrOff - buf.RdOff + buf.SizeOfBuffer) % buf.SizeOfBuffer;
+        const length = Math.min(used, MAX_READ_CHUNK);
+        if (!length) return new Uint8Array(0);
+
+        const tailLength = Math.min(length, buf.SizeOfBuffer - buf.RdOff);
+        const tail = await this.processor.readBytes(buf.pBuffer + buf.RdOff, tailLength);
+        let data = tail;
+        if (tailLength < length) {
+            const head = await this.processor.readBytes(buf.pBuffer, length - tailLength);
+            data = new Uint8Array(length);
+            data.set(tail);
+            data.set(head, tailLength);
         }
+
+        const nextOffset = (buf.RdOff + length) % buf.SizeOfBuffer;
+        await this.processor.writeMem32(buf.bufAddr + 16, nextOffset);
+        buf.RdOff = nextOffset;
+        return data;
     }
 
     /**
@@ -205,7 +210,7 @@ export class RTTHandler {
 
         let num_avail;
         if (buf.WrOff >= buf.RdOff) {
-            num_avail = buf.SizeOfBuffer - (buf.WrOff - buf.RdOff);
+            num_avail = Math.max(0, buf.SizeOfBuffer - buf.WrOff + buf.RdOff - 1);
         } else {
             num_avail = buf.RdOff - buf.WrOff - 1;
         }

@@ -15,6 +15,8 @@ import { log } from '../ui/logger.js';
 import { operationLock } from './operation-lock.js';
 import { ConnectionSession } from './connection-session.js';
 
+const MAX_POLL_BACKOFF_MS = 2000;
+
 /**
  * Create the RTT controller
  * @param {object} ctx - Dependencies injected by main.js:
@@ -240,34 +242,56 @@ export function createRttController(ctx) {
 
         rttDataAbortController = new AbortController();
 
-        // Captured locally: stopRttDataPolling() nulls rttDataAbortController
-        // while the loop may still be awaiting.
         const signal = rttDataAbortController.signal;
+        const decoder = new TextDecoder('utf-8', { fatal: false });
+        const handler = rttHandler;
+        let backoff = 0;
+        let lastError = null;
+
+        function waitForPoll(ms) {
+            return new Promise(resolve => {
+                const timer = setTimeout(done, ms);
+                signal.addEventListener('abort', done, { once: true });
+
+                function done() {
+                    clearTimeout(timer);
+                    signal.removeEventListener('abort', done);
+                    resolve();
+                }
+            });
+        }
 
         async function pollLoop() {
-            while (!signal.aborted) {
-                try {
-                    if (rttHandler && stateManager.getState().isRttConnected) {
-                        const data = await rttHandler.read(0);
-                        if (data.length > 0) {
-                            const text = new TextDecoder().decode(data);
-                            if (terminal) {
-                                terminal.write(text, 'output');
+            try {
+                while (!signal.aborted) {
+                    try {
+                        if (handler && stateManager.getState().isRttConnected) {
+                            const data = await handler.read(0);
+                            const text = decoder.decode(data, { stream: true });
+                            if (text) terminal?.write(text, 'output');
+
+                            if (signal.aborted) return;
+                            const bufInfo = handler.getBufferInfo(0, true);
+                            if (terminal && bufInfo) {
+                                terminal.updateBufferInfo(bufInfo);
                             }
+                            backoff = 0;
+                            lastError = null;
                         }
-
+                    } catch (error) {
                         if (signal.aborted) return;
-                        const bufInfo = rttHandler.getBufferInfo(0, true);
-                        if (terminal && bufInfo) {
-                            terminal.updateBufferInfo(bufInfo);
+                        if (error.message !== lastError) {
+                            log(`RTT data polling error: ${error.message}`, 'warning');
+                            lastError = error.message;
                         }
+                        backoff = Math.min(MAX_POLL_BACKOFF_MS, 2 * (backoff || Math.max(50, rttPollingInterval)));
                     }
-                } catch (error) {
-                    if (signal.aborted) return;
-                    log(`RTT data polling error: ${error.message}`, 'warning');
-                }
 
-                await sleep(rttPollingInterval);
+                    await waitForPoll(Math.max(rttPollingInterval, backoff));
+                }
+            } finally {
+                const text = decoder.decode();
+                if (text) terminal?.write(text, 'output');
             }
         }
 

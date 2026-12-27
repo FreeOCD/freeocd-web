@@ -96,34 +96,19 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           check-latest: true
-
-      - name: Cache dapjs node_modules
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: vendor/dapjs/node_modules
-          key: dapjs-${{ runner.os }}-node${{ matrix.node-version }}-${{ hashFiles('vendor/dapjs/package-lock.json') }}
-          restore-keys: |
-            dapjs-${{ runner.os }}-node${{ matrix.node-version }}-
+          cache: npm
+          cache-dependency-path: vendor/dapjs/package-lock.json
 
       - name: Install libusb-dev and libudev-dev
         run: sudo apt-get update && sudo apt-get install -y libusb-1.0-0-dev libudev-dev
 
-      - name: Build DAP.js
-        working-directory: vendor/dapjs
+      - name: Install DAP.js dependencies
+        run: npm --prefix vendor/dapjs ci
+
+      - name: Build and verify DAP.js bundle
         run: |
-          npm install
           npm run build
-
-      - name: Copy build artifacts
-        run: |
-          mkdir -p public/lib
-          cp vendor/dapjs/dist/dap.umd.js public/lib/dap.umd.js
-          cp vendor/dapjs/LICENSE public/lib/dapjs-LICENSE.txt
-
-      - name: Smoke-test DAP.js bundle and static assets
-        run: |
-          node scripts/smoke-dapjs.js
-          node scripts/check-static.js --with-lib
+          sha256sum public/lib/dap.umd.js
 
       - name: Verify build artifacts
         run: |

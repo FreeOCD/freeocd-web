@@ -10,6 +10,7 @@ export class ConnectionSession {
     constructor() {
         this._transport = null;
         this._disconnectables = [];
+        this._disposePromise = null;
     }
 
     /**
@@ -75,16 +76,21 @@ export class ConnectionSession {
      * dispose runs in cleanup paths where the device may already be gone.
      * @returns {Promise<void>}
      */
-    async dispose() {
-        // Detach the tracked list up front so a concurrent dispose() sees an
-        // empty session instead of iterating an array being mutated here.
+    dispose() {
+        if (this._disposePromise) return this._disposePromise;
+
         const disconnectables = this._disconnectables;
         this._disconnectables = [];
         this._transport = null;
-        for (const obj of disconnectables.reverse()) {
-            try {
-                await withTimeout(obj.disconnect(), DAP_DISCONNECT_TIMEOUT_MS, 'DAP disconnect');
-            } catch (_) { /* ignore: device may already be gone */ }
-        }
+        this._disposePromise = Promise.resolve().then(async () => {
+            for (const obj of disconnectables.reverse()) {
+                try {
+                    await withTimeout(obj.disconnect(), DAP_DISCONNECT_TIMEOUT_MS, 'DAP disconnect');
+                } catch (_) { /* ignore: device may already be gone */ }
+            }
+        }).finally(() => {
+            this._disposePromise = null;
+        });
+        return this._disposePromise;
     }
 }
