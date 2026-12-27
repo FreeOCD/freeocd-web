@@ -28,6 +28,21 @@ function setup({ up = [], down = [] } = {}) {
 }
 
 describe('RTT buffer descriptors', () => {
+    it.each([['up', 4, BUFFER + 0x100], ['up', 8, 0], ['down', 4, BUFFER + 0x100], ['down', 8, 0]])(
+        'rejects stale %s ring access when descriptor field %i changes',
+        async (direction, field, value) => {
+            const { handler, processor, block } = setup({ [direction]: [{ wr: 4 }] });
+            await handler.init();
+            const view = new DataView(block);
+            view.setUint32(24 + field, value, true);
+            const operate = () => direction === 'up' ? handler.read() : handler.write(0, Uint8Array.of(42));
+            await expect(operate()).rejects.toThrow(/descriptor changed/);
+            expect(processor.readBytes).not.toHaveBeenCalled();
+            expect(processor.writeMem8).not.toHaveBeenCalled();
+            expect(processor.writeMem32).not.toHaveBeenCalled();
+        }
+    );
+
     it.each([0x1000, 0x2000])('bounds scan windows and candidate reads at 32-bit addresses (range %i)', async scanRange => {
         const readBlock = vi.fn(async (start, count) => {
             const words = new Uint32Array(count);

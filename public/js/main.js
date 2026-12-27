@@ -436,9 +436,24 @@ function clearFileInfo() {
 }
 
 function onFileChange(event) {
-    const generation = ++fileSelectionGeneration;
     const file = event.target.files[0];
     event.target.value = '';
+    loadFirmwareFile(file);
+}
+
+function onFirmwareDrop(event) {
+    const files = event.dataTransfer.files;
+    if (!files.length) return;
+    event.preventDefault();
+    if (files.length > 1) {
+        log('Only one .hex file is supported. The loaded firmware was left unchanged.', 'warning');
+    } else if (!dom.hexFile.disabled) {
+        loadFirmwareFile(files[0]);
+    }
+}
+
+function loadFirmwareFile(file) {
+    const generation = ++fileSelectionGeneration;
     clearFileInfo();
     updateStepPreview();
     setButtonsEnabled(true);
@@ -552,6 +567,11 @@ async function init() {
     document.addEventListener('keydown', onDisclaimerKeyDown);
     dom.targetSelect.addEventListener('change', onTargetChange);
     dom.hexFile.addEventListener('change', onFileChange);
+    const fileDropArea = dom.hexFile.parentElement;
+    fileDropArea.addEventListener('dragover', event => {
+        if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+    });
+    fileDropArea.addEventListener('drop', onFirmwareDrop);
     dom.btnFlash.addEventListener('click', flashController.runFlash);
     dom.btnRecover.addEventListener('click', flashController.runRecover);
 
@@ -619,6 +639,10 @@ async function init() {
 
     log('WebUSB is supported. Ready to connect.', 'success');
 
+    await Promise.allSettled([initProbeFilters(), initTargets()]);
+}
+
+async function initProbeFilters() {
     // Load the central CMSIS-DAP probe filter list. Probe vendor IDs are
     // orthogonal to the target MCU and are managed in
     // public/targets/probe-filters.json so that the whole targets/ tree can be
@@ -629,12 +653,14 @@ async function init() {
         probeFiltersAvailable = true;
         const ids = probeFilters.map(f => '0x' + f.vendorId.toString(16).toUpperCase().padStart(4, '0')).join(', ');
         log(`Probe filters loaded: ${ids}`, 'info');
+        setButtonsEnabled(true);
     } catch (error) {
         dom.probeFiltersWarning.classList.remove('hidden');
         log(`Probe filters unavailable: ${error.message}`, 'error');
     }
+}
 
-    // Load target index
+async function initTargets() {
     try {
         const { targets, failedIds } = await targetManager.loadTargetIndex();
         dom.targetSelect.innerHTML = targets.length

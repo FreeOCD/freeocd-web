@@ -9,8 +9,7 @@ import { sleep, withTimeout } from '../core/async-utils.js';
 import {
     DAP_CONNECT_TIMEOUT_MS,
     DAP_DISCONNECT_TIMEOUT_MS,
-    RTT_RESET_SETTLE_MS,
-    RESET_SETTLE_MS
+    RTT_RESET_SETTLE_MS
 } from '../core/constants.js';
 import { log } from '../ui/logger.js';
 import { normalizeRttPollingInterval, normalizeRttScanStart, normalizeRttScanRange } from '../ui/settings.js';
@@ -20,7 +19,7 @@ import { ConnectionSession } from './connection-session.js';
 const MAX_POLL_BACKOFF_MS = 2000;
 const MAX_MEMORY_READ_LENGTH = 4096;
 
-function createDapQueue() {
+function createDapQueue(timeoutMs, onTimeout) {
     const pending = [];
     const controller = new AbortController();
     const { signal } = controller;
@@ -31,10 +30,14 @@ function createDapQueue() {
         if (active || signal.aborted || pending.length === 0) return;
         active = pending.shift();
         const { fn, resolve, reject } = active;
+        const timer = setTimeout(() => {
+            onTimeout(new Error(`RTT DAP operation timed out after ${timeoutMs} ms`));
+        }, timeoutMs);
         draining = Promise.resolve().then(() => {
             signal.throwIfAborted();
             return fn(signal);
         }).then(resolve, reject).finally(() => {
+            clearTimeout(timer);
             active = null;
             draining = null;
             next();
@@ -85,7 +88,7 @@ function parseMemoryAccess(addressText, length) {
  *   - updateUtilityButtons {function} - Utility button gating
  * @returns {object} Controller API
  */
-export function createRttController(ctx) {
+export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
     const { dom, targetManager, stateManager } = ctx;
 
     let session = null;
@@ -129,14 +132,15 @@ export function createRttController(ctx) {
     async function sendToRtt(data) {
         const handler = rttHandler;
         const queue = connection?.dapQueue;
-        if (!handler || !queue || !stateManager.getState().isRttConnected) {
+        if (!handler?.hasDownChannel() || !queue || !stateManager.getState().isRttConnected) {
             return false;
         }
         try {
             const bytes = new TextEncoder().encode(data);
-            const result = await queue.runDapOp(() => handler.write(0, bytes), { drainResult: true });
+            const result = await queue.runDapOp(() => handler.hasDownChannel() ? handler.write(0, bytes) : null,
+                { drainResult: true });
             if (result > 0) return true;
-            if (queue.signal.aborted) return false;
+            if (result === null || queue.signal.aborted) return false;
             if (result < 0) {
                 log('RTT buffer full, data not sent', 'warning');
                 return false;
@@ -162,7 +166,14 @@ export function createRttController(ctx) {
 
         const transportAbort = new AbortController();
         const pendingSession = new ConnectionSession(transportAbort.signal);
-        const attempt = { lease, pendingSession, transportAbort, dapQueue: createDapQueue(), finalizing: null, resumeTarget: null };
+        const dapQueue = createDapQueue(operationTimeoutMs, error => {
+            if (connection !== attempt || attempt.finalizing) return;
+            transportAbort.abort(error);
+            log(error.message, 'warning');
+            finalizeRtt(attempt, 'RTT operation timed out')
+                .catch(error => log(`RTT cleanup failed: ${error.message}`, 'error'));
+        });
+        const attempt = { lease, pendingSession, transportAbort, dapQueue, finalizing: null, resumeTarget: null, streamGeneration: 0 };
         connection = attempt;
 
         try {
@@ -224,8 +235,8 @@ export function createRttController(ctx) {
             stateManager.setRttComponents(rttProcessor, rttHandler, attempt.dapQueue.runDapOp);
 
             if (terminal) {
-                terminal.enable();
-                terminal.focus();
+                terminal.enable(handler.hasDownChannel());
+                if (handler.hasDownChannel()) terminal.focus();
             }
 
             stateManager.setRttConnected(true);
@@ -259,6 +270,7 @@ export function createRttController(ctx) {
         stopRttDataPolling();
         stateManager.stopPolling();
         const draining = attempt.dapQueue.close();
+        if (attempt.transportAbort.signal.aborted) attempt.dapQueue.abandonActive();
         attempt.finalizing = Promise.resolve().then(async () => {
             terminal?.disable();
 
@@ -279,7 +291,7 @@ export function createRttController(ctx) {
                         log(`RTT resume during cleanup failed: ${error.message}`, 'warning');
                     }
                 }
-                if (draining) {
+                if (draining && !attempt.transportAbort.signal.aborted) {
                     try {
                         await withTimeout(draining, DAP_DISCONNECT_TIMEOUT_MS, 'RTT operation drain');
                     } catch (error) {
@@ -324,7 +336,7 @@ export function createRttController(ctx) {
     // -------------------------------------------------------------------------
 
     function startRttDataPolling(attempt) {
-        if (rttDataAbortController) {
+        if (rttDataAbortController || !rttHandler?.hasUpChannel()) {
             return;
         }
 
@@ -333,6 +345,9 @@ export function createRttController(ctx) {
         const signal = rttDataAbortController.signal;
         const decoder = new TextDecoder('utf-8', { fatal: false });
         const handler = rttHandler;
+        const generation = attempt.streamGeneration;
+        const isCurrentStream = () => connection === attempt && !attempt.transportAbort.signal.aborted
+            && attempt.streamGeneration === generation;
         let backoff = 0;
         let lastError = null;
 
@@ -354,8 +369,9 @@ export function createRttController(ctx) {
                 while (!signal.aborted) {
                     try {
                         if (handler && stateManager.getState().isRttConnected) {
-                            const data = await attempt.dapQueue.runDapOp(() => handler.read(0), { drainResult: true });
-                            if (connection !== attempt || attempt.transportAbort.signal.aborted) return;
+                            const data = await attempt.dapQueue.runDapOp(() => signal.aborted ? null : handler.read(0),
+                                { drainResult: true });
+                            if (data === null || !isCurrentStream()) return;
                             const text = decoder.decode(data, { stream: true });
                             if (text) terminal?.write(text, 'output');
 
@@ -379,7 +395,7 @@ export function createRttController(ctx) {
                     await waitForPoll(Math.max(rttPollingInterval, backoff));
                 }
             } finally {
-                if (connection === attempt && !attempt.transportAbort.signal.aborted) {
+                if (isCurrentStream()) {
                     const text = decoder.decode();
                     if (text) terminal?.write(text, 'output');
                 }
@@ -428,19 +444,36 @@ export function createRttController(ctx) {
         };
     }
 
-    const performSoftReset = withRttConnection('Soft reset', async (processor, log) => {
-        log('Performing soft reset...', 'info');
-        await processor.softReset();
-        await sleep(RESET_SETTLE_MS);
-        log('Soft reset completed', 'success');
-    });
+    function resetAndRescan(name, method) {
+        return withRttConnection(name, async (processor, log, signal) => {
+            const attempt = connection;
+            const handler = rttHandler;
+            attempt.streamGeneration++;
+            stopRttDataPolling();
+            terminal?.enable(false);
+            terminal?.updateBufferInfo(null);
+            log(`Performing ${name.toLowerCase()}...`, 'info');
+            try {
+                await processor[method]();
+                await sleep(RTT_RESET_SETTLE_MS);
+                signal.throwIfAborted();
+                if (await handler.init(signal) < 0) throw new Error('RTT control block not found after reset');
+                signal.throwIfAborted();
+                terminal?.enable(handler.hasDownChannel());
+                startRttDataPolling(attempt);
+                log(`${name} completed; RTT reinitialized`, 'success');
+            } catch (error) {
+                if (!signal.aborted) {
+                    log(`${name} failed: ${error.message}`, 'error');
+                    finalizeRtt(attempt, 'RTT disconnected after reset failure')
+                        .catch(cleanupError => log(`RTT cleanup failed: ${cleanupError.message}`, 'error'));
+                }
+            }
+        });
+    }
 
-    const performHardReset = withRttConnection('Hard reset', async (processor, log) => {
-        log('Performing hard reset...', 'info');
-        await processor.reset();
-        await sleep(RESET_SETTLE_MS);
-        log('Hard reset completed', 'success');
-    });
+    const performSoftReset = resetAndRescan('Soft reset', 'softReset');
+    const performHardReset = resetAndRescan('Hard reset', 'reset');
 
     const readDeviceInfo = withRttConnection('Read device info', async (processor, log, signal) => {
         log('Reading device information...', 'info');

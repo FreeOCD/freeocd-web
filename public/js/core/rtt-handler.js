@@ -152,6 +152,22 @@ export class RTTHandler {
         }).join('');
     }
 
+    hasUpChannel(bufId = 0) {
+        return this.isInitialized && !!this.bufUp[bufId];
+    }
+
+    hasDownChannel(bufId = 0) {
+        return this.isInitialized && !!this.bufDown[bufId];
+    }
+
+    async revalidateDescriptor(buf, label) {
+        const pBuffer = await this.processor.readMem32(buf.bufAddr + 4);
+        const size = await this.processor.readMem32(buf.bufAddr + 8);
+        if (pBuffer !== buf.pBuffer || size !== buf.SizeOfBuffer) {
+            throw new Error(`RTT ${label} descriptor changed; reconnect RTT to rescan`);
+        }
+    }
+
     /**
      * Read data from an up-buffer (target to host)
      * @param {number} bufId - Buffer ID (default: 0)
@@ -168,6 +184,7 @@ export class RTTHandler {
             throw new Error(`Up buffer ${bufId} not found`);
         }
 
+        await this.revalidateDescriptor(buf, `up buffer ${bufId}`);
         buf.RdOff = await this.processor.readMem32(buf.bufAddr + 16);
         buf.WrOff = await this.processor.readMem32(buf.bufAddr + 12);
 
@@ -214,6 +231,7 @@ export class RTTHandler {
             throw new Error(`Down buffer ${bufId} not found`);
         }
 
+        await this.revalidateDescriptor(buf, `down buffer ${bufId}`);
         buf.RdOff = await this.processor.readMem32(buf.bufAddr + 16);
         buf.WrOff = await this.processor.readMem32(buf.bufAddr + 12);
 

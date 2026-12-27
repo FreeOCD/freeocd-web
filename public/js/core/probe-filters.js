@@ -9,6 +9,8 @@
 // must not carry their own `usbFilters` field; probes are orthogonal to the
 // target MCU.
 
+import { withFetchTimeout } from './async-utils.js';
+
 /**
  * Load the central CMSIS-DAP probe filter list.
  *
@@ -23,28 +25,28 @@
  *                            canonical location in freeocd-web; pass a
  *                            different value if embedding this loader in a
  *                            project that stores the file elsewhere.
+ * @param {number} [timeoutMs] - Deadline for the request and response body
  * @returns {Promise<Array<{vendorId: number}>>} Non-empty list of filter objects.
  * @throws {Error} If the list cannot be loaded or has no valid vendor IDs.
  */
-export async function loadProbeFilters(basePath = './targets') {
+export async function loadProbeFilters(basePath = './targets', timeoutMs) {
     const url = `${basePath}/probe-filters.json`;
-    let response;
-    try {
-        response = await fetch(url);
-    } catch (err) {
-        throw new Error(`Could not fetch probe filters from ${url}`, { cause: err });
-    }
-
-    if (!response.ok) {
-        throw new Error(`Probe filters returned HTTP ${response.status} (${url})`);
-    }
-
-    let data;
-    try {
-        data = await response.json();
-    } catch (err) {
-        throw new Error('Probe filters are not valid JSON', { cause: err });
-    }
+    const data = await withFetchTimeout(async signal => {
+        let response;
+        try {
+            response = await fetch(url, { signal });
+        } catch (err) {
+            throw new Error(`Could not fetch probe filters from ${url}`, { cause: err });
+        }
+        if (!response.ok) {
+            throw new Error(`Probe filters returned HTTP ${response.status} (${url})`);
+        }
+        try {
+            return await response.json();
+        } catch (err) {
+            throw new Error('Probe filters are not valid JSON', { cause: err });
+        }
+    }, timeoutMs);
 
     const vendorIds = data && data.vendorIds;
     if (!Array.isArray(vendorIds)) {

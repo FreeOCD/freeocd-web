@@ -27,7 +27,7 @@ Open `http://localhost:8000` in your browser to test.
 
 ## Code Style
 
-- This is a **vanilla HTML + JavaScript** project with no build tools or frameworks.
+- The app is **vanilla HTML + JavaScript** and needs no bundler or framework. The root build still builds and stages the vendored DAP.js bundle.
 - Browser source files (`public/js/`) and tests (`tests/`) use ES Modules (`import`/`export`); Node scripts in `scripts/` use CommonJS.
 - Use `const` and `let` (never `var`).
 - Follow existing code style and indentation (4 spaces in `public/js/` and `tests/`; 2 spaces in `scripts/` and config files).

@@ -65,7 +65,7 @@ export class Terminal {
     }
 
     async handleKeyDown(e) {
-        if (e.key !== 'Enter' || this.sending) return;
+        if (e.key !== 'Enter' || this.sending || this.inputElement.disabled) return;
         const line = this.inputElement.value;
         if (!line) return;
 
@@ -151,8 +151,8 @@ export class Terminal {
         this.inputElement.focus();
     }
 
-    enable() {
-        this.inputElement.disabled = false;
+    enable(canSend = true) {
+        this.inputElement.disabled = !canSend;
         this.clearButton.disabled = false;
         this.saveButton.disabled = false;
     }

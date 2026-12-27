@@ -2,10 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { operationLock } from '../public/js/app/operation-lock.js';
 import { createRttController } from '../public/js/app/rtt-controller.js';
 import { StateManager } from '../public/js/core/state-manager.js';
-import { DAP_DISCONNECT_TIMEOUT_MS, RESET_SETTLE_MS } from '../public/js/core/constants.js';
+import { DAP_DISCONNECT_TIMEOUT_MS, RTT_RESET_SETTLE_MS } from '../public/js/core/constants.js';
 import { log } from '../public/js/ui/logger.js';
 
 const { init, disable, enable } = vi.hoisted(() => ({ init: vi.fn(), disable: vi.fn(), enable: vi.fn() }));
+const { hasUpChannel, hasDownChannel } = vi.hoisted(() => ({
+    hasUpChannel: vi.fn(() => true),
+    hasDownChannel: vi.fn(() => true)
+}));
 const { terminalOptions, send } = vi.hoisted(() => ({ terminalOptions: vi.fn(), send: vi.fn() }));
 const { initRtt, read, getBufferInfo, write } = vi.hoisted(() => ({
     initRtt: vi.fn().mockResolvedValue(1),
@@ -22,6 +26,8 @@ vi.mock('../public/js/core/rtt-handler.js', () => ({
         read = read;
         write = send;
         getBufferInfo = getBufferInfo;
+        hasUpChannel = hasUpChannel;
+        hasDownChannel = hasDownChannel;
     }
 }));
 
@@ -33,10 +39,11 @@ vi.mock('../public/js/core/terminal.js', () => ({
         enable = enable;
         write = write;
         focus = vi.fn();
+        updateBufferInfo = vi.fn();
     }
 }));
 
-function setup(requestDevice) {
+function setup(requestDevice, options) {
     vi.useFakeTimers();
     vi.stubGlobal('navigator', { usb: { requestDevice } });
     const processor = {
@@ -50,7 +57,8 @@ function setup(requestDevice) {
         writeMem8: vi.fn(),
         getState: vi.fn().mockResolvedValue(4)
     };
-    vi.stubGlobal('DAPjs', { WebUSB: class {}, CortexM: class { constructor() { return processor; } } });
+    const close = vi.fn();
+    vi.stubGlobal('DAPjs', { WebUSB: class { close = close; }, CortexM: class { constructor() { return processor; } } });
     const stateManager = new StateManager();
     const ctx = {
         dom: { rttScanStart: { value: '' }, rttScanRange: { value: '' }, rttPollingInterval: { value: '50' } },
@@ -61,10 +69,10 @@ function setup(requestDevice) {
         updateUtilityButtons: vi.fn(),
         updateStatus: vi.fn()
     };
-    const controller = createRttController(ctx);
+    const controller = createRttController(ctx, options);
     stateManager.setCallbacks({ onCleanup: controller.handleHealthFailure });
     controller.initTerminal();
-    return { controller, ctx, processor };
+    return { controller, ctx, processor, close };
 }
 
 const device = { productName: 'CMSIS-DAP mock probe' };
@@ -76,6 +84,101 @@ afterEach(() => {
 });
 
 describe('RTT lifecycle', () => {
+    it('times out a hung poll, drops queued work, and ignores its late result after reconnect', async () => {
+        const { controller, ctx, processor, close } = setup(vi.fn().mockResolvedValue(device), { operationTimeoutMs: 25 });
+        const pending = Promise.withResolvers();
+        const closing = Promise.withResolvers();
+        close.mockReturnValueOnce(closing.promise);
+        read.mockReturnValueOnce(pending.promise);
+        let connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        await connecting;
+        const reset = controller.performHardReset();
+        await vi.advanceTimersByTimeAsync(25);
+        await reset;
+        expect(close).toHaveBeenCalledOnce();
+        expect(processor.disconnect).not.toHaveBeenCalled();
+        expect(processor.reset).not.toHaveBeenCalled();
+        expect(operationLock.getCurrentLock()).toBe('RTT');
+        closing.resolve();
+        await controller.disconnectRtt();
+        expect(ctx.updateStatus).toHaveBeenLastCalledWith('RTT operation timed out', false, false);
+        expect(operationLock.isAnyLocked()).toBe(false);
+
+        connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        await connecting;
+        pending.resolve(new TextEncoder().encode('stale'));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(write).not.toHaveBeenCalled();
+        expect(ctx.stateManager.getState().isRttConnected).toBe(true);
+        await controller.disconnectRtt();
+    });
+
+    it.each([[true, false], [false, true]])('uses only available channels (up=%s down=%s)', async (up, down) => {
+        const { controller, processor } = setup(vi.fn().mockResolvedValue(device));
+        hasUpChannel.mockReturnValue(up);
+        hasDownChannel.mockReturnValue(down);
+        send.mockResolvedValueOnce(2);
+        try {
+            const connecting = controller.connectRtt();
+            await vi.advanceTimersByTimeAsync(1100);
+            await connecting;
+            expect(enable).toHaveBeenLastCalledWith(down);
+            expect(read.mock.calls.length > 0).toBe(up);
+            expect(processor.getState).toHaveBeenCalled();
+            await expect(terminalOptions.mock.lastCall[0].onSend('x\n')).resolves.toBe(down);
+            expect(send.mock.calls.length > 0).toBe(down);
+            if (!down) send.mockReset();
+        } finally {
+            await controller.disconnectRtt();
+            hasUpChannel.mockReturnValue(true);
+            hasDownChannel.mockReturnValue(true);
+        }
+    });
+
+    it.each(['performSoftReset', 'performHardReset'])('gives firmware 1000 ms after %s before rescanning', async method => {
+        const { controller } = setup(vi.fn().mockResolvedValue(device));
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        await connecting;
+        const resetStarted = Date.now();
+        initRtt.mockImplementationOnce(async () => {
+            if (Date.now() - resetStarted < 750) return -1;
+            hasDownChannel.mockReturnValue(false);
+            return 1;
+        });
+        try {
+            const resetting = controller[method]();
+            await vi.advanceTimersByTimeAsync(0);
+            const reads = read.mock.calls.length;
+            await vi.advanceTimersByTimeAsync(999);
+            expect(read).toHaveBeenCalledTimes(reads);
+            expect(initRtt).toHaveBeenCalledOnce();
+            await vi.advanceTimersByTimeAsync(1);
+            await resetting;
+            expect(initRtt).toHaveBeenCalledTimes(2);
+            expect(read.mock.calls.length).toBeGreaterThan(reads);
+            expect(enable).toHaveBeenLastCalledWith(false);
+        } finally {
+            await controller.disconnectRtt();
+            hasDownChannel.mockReturnValue(true);
+        }
+    });
+
+    it('disconnects instead of using old buffers when reset cannot rediscover RTT', async () => {
+        const { controller, ctx } = setup(vi.fn().mockResolvedValue(device));
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        await connecting;
+        initRtt.mockResolvedValueOnce(-1);
+        const resetting = controller.performHardReset();
+        await vi.advanceTimersByTimeAsync(RTT_RESET_SETTLE_MS);
+        await resetting;
+        await controller.disconnectRtt();
+        expect(ctx.updateStatus).toHaveBeenLastCalledWith('RTT disconnected after reset failure', false, false);
+    });
+
     it('serializes health, poll, memory access, resets, and terminal sends', async () => {
         const { controller, ctx, processor } = setup(vi.fn().mockResolvedValue(device));
         ctx.dom.memReadLength = { value: '4' };
@@ -107,7 +210,7 @@ describe('RTT lifecycle', () => {
         ];
         expect(order).toEqual(['health']);
         health.resolve(4);
-        await vi.advanceTimersByTimeAsync(2 * RESET_SETTLE_MS);
+        await vi.advanceTimersByTimeAsync(2 * RTT_RESET_SETTLE_MS);
         await Promise.all(ops);
         expect(order).toEqual(['health', 'poll', 'memory', 'soft reset', 'hard reset', 'send']);
         expect(maxActive).toBe(1);
