@@ -7,8 +7,10 @@ import { withTimeout } from '../core/async-utils.js';
 import { DAP_DISCONNECT_TIMEOUT_MS } from '../core/constants.js';
 
 export class ConnectionSession {
-    constructor() {
+    constructor(signal) {
+        this._signal = signal;
         this._transport = null;
+        this._dapTransport = null;
         this._disconnectables = [];
         this._disposePromise = null;
     }
@@ -20,8 +22,34 @@ export class ConnectionSession {
      * @returns {Promise<void>}
      */
     async open(usbFilters, options) {
-        this._transport = new WebUSBTransport();
-        await this._transport.selectDevice(usbFilters, options);
+        const usb = new WebUSBTransport();
+        this._transport = usb;
+        const transport = await usb.selectDevice(usbFilters, options);
+        const signal = this._signal;
+        signal?.throwIfAborted();
+        this._dapTransport = signal ? {
+            get packetSize() { return transport.packetSize; },
+            async open() {
+                signal.throwIfAborted();
+                await transport.open();
+                signal.throwIfAborted();
+            },
+            close: () => {
+                signal.throwIfAborted();
+                return transport.close();
+            },
+            async write(data) {
+                signal.throwIfAborted();
+                await transport.write(data);
+                signal.throwIfAborted();
+            },
+            async read() {
+                signal.throwIfAborted();
+                const response = await transport.read();
+                signal.throwIfAborted();
+                return response;
+            }
+        } : transport;
     }
 
     /**
@@ -29,7 +57,7 @@ export class ConnectionSession {
      * @returns {object} DAPjs.WebUSB transport
      */
     getTransport() {
-        return this._transport.getTransport();
+        return this._dapTransport;
     }
 
     /**
@@ -81,15 +109,22 @@ export class ConnectionSession {
 
         const disconnectables = this._disconnectables;
         this._disconnectables = [];
-        this._transport = null;
+        const transport = this._transport?.getTransport();
+        this._dapTransport = null;
         this._disposePromise = Promise.resolve().then(async () => {
             for (const obj of disconnectables.reverse()) {
+                if (this._signal?.aborted) break;
                 try {
                     await withTimeout(obj.disconnect(), DAP_DISCONNECT_TIMEOUT_MS, 'DAP disconnect');
                 } catch (_) { /* ignore: device may already be gone */ }
             }
+            if (this._signal?.aborted && transport) {
+                try {
+                    await withTimeout(transport.close(), DAP_DISCONNECT_TIMEOUT_MS, 'USB close');
+                } catch (_) { /* device may already be gone */ }
+            }
         }).finally(() => {
-            this._disposePromise = null;
+            this._transport = null;
         });
         return this._disposePromise;
     }

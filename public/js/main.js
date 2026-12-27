@@ -549,10 +549,16 @@ async function init() {
         }
     });
 
+    window.addEventListener('pagehide', () => {
+        flashController.cancelActiveOperation('Page closed');
+        rttController.disconnectRtt();
+    });
+
     // React to physical USB unplug immediately instead of waiting for polling
     if (navigator.usb) {
         navigator.usb.addEventListener('disconnect', (event) => {
             rttController.handleUsbDisconnect(event.device);
+            flashController.handleUsbDisconnect(event.device);
         });
     }
 

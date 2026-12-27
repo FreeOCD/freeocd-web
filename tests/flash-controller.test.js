@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFlashController } from '../public/js/app/flash-controller.js';
 import { operationLock } from '../public/js/app/operation-lock.js';
 import { NordicHandler } from '../public/js/platform/nordic-handler.js';
@@ -19,6 +19,8 @@ vi.mock('../public/js/ui/step-progress.js', () => ({
 }));
 
 const target = JSON.parse(readFileSync(new URL('../public/targets/nordic/nrf54/nrf54l15.json', import.meta.url), 'utf8'));
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('Flash preflight', () => {
     it.each([
@@ -62,5 +64,72 @@ describe('Flash preflight', () => {
     it('rejects padding that crosses a declared flash boundary even when the data fits', () => {
         const handler = new NordicHandler({ ...target, flash: { address: 0, size: 7 } }, vi.fn());
         expect(() => handler.validateFirmware(new Uint8Array(3), 4)).toThrow(/outside target flash/);
+    });
+});
+
+describe('USB disconnect during an operation', () => {
+    it.each(['runFlash', 'runRecover'])('cancels %s before its pending transfer settles', async operation => {
+        const device = { productName: 'CMSIS-DAP Test' };
+        const usb = { requestDevice: vi.fn().mockResolvedValue(device) };
+        const pending = Promise.withResolvers();
+        const started = Promise.withResolvers();
+        const wire = {
+            open: vi.fn(),
+            close: vi.fn(),
+            write: vi.fn(),
+            read: vi.fn(() => { started.resolve(); return pending.promise; })
+        };
+        class ADI {
+            constructor(transport) { this.transport = transport; }
+            connect() { return this.transport.open(); }
+            disconnect() { return this.transport.close(); }
+        }
+        const phase = vi.fn(async (dap, ...args) => {
+            const progress = args.at(-1);
+            await dap.transport.write('in flight');
+            await dap.transport.read();
+            progress(100);
+            await dap.transport.write('must not be sent');
+            return dap;
+        });
+        vi.stubGlobal('navigator', { usb });
+        vi.stubGlobal('DAPjs', { WebUSB: function () { return wire; }, ADI });
+        const handler = {
+            validateFirmware: vi.fn(),
+            recover: operation === 'runRecover' ? phase : vi.fn(dap => dap),
+            createFreshDap: async transport => new ADI(transport),
+            flash: operation === 'runFlash' ? phase : vi.fn(),
+            reset: vi.fn()
+        };
+        const ctx = {
+            dom: { verifyCheckbox: { checked: false } },
+            targetManager: { createHandler: () => handler, getUsbFilters: () => [{ vendorId: 1 }] },
+            stateManager: {
+                stopPolling: vi.fn(), setRttConnected: vi.fn(), setDeviceConnected: vi.fn(), setRttComponents: vi.fn()
+            },
+            getSelectDeviceOptions: () => ({}),
+            getParsedFirmware: () => ({ startAddress: 0, size: 4, data: new Uint8Array(4) }),
+            setButtonsEnabled: vi.fn(),
+            updateStatus: vi.fn()
+        };
+        const controller = createFlashController(ctx);
+        const running = controller[operation]();
+        await started.promise;
+        controller.handleUsbDisconnect({});
+        expect(operationLock.isAnyLocked()).toBe(true);
+        const closes = wire.close.mock.calls.length;
+        controller.handleUsbDisconnect(device);
+        controller.handleUsbDisconnect(device);
+        await running;
+        expect(operationLock.isAnyLocked()).toBe(false);
+        expect(ctx.setButtonsEnabled).toHaveBeenLastCalledWith(true);
+        expect(ctx.updateStatus).toHaveBeenLastCalledWith('Operation failed', false, false);
+        expect(wire.close).toHaveBeenCalledTimes(closes + 1);
+
+        pending.resolve(new DataView(new ArrayBuffer(3)));
+        await expect(phase.mock.results[0].value).rejects.toThrow('USB device disconnected');
+        expect(wire.write).toHaveBeenCalledExactlyOnceWith('in flight');
+        expect(handler.reset).not.toHaveBeenCalled();
+        expect(ctx.updateStatus).toHaveBeenLastCalledWith('Operation failed', false, false);
     });
 });

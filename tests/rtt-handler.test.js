@@ -24,7 +24,7 @@ function setup({ up = [], down = [] } = {}) {
         readBytes: vi.fn(async (_, length) => new Uint8Array(length)),
         writeMem8: vi.fn()
     };
-    return { handler: new RTTHandler(processor, { scanBlockSize: block.byteLength }), processor };
+    return { handler: new RTTHandler(processor, { scanBlockSize: block.byteLength }), processor, block };
 }
 
 describe('RTT buffer descriptors', () => {
@@ -34,7 +34,8 @@ describe('RTT buffer descriptors', () => {
         { address: 0xfffffff9, size: 8 }
     ])('rejects malformed descriptors: %j', async descriptor => {
         const { handler, processor } = setup({ up: [{}], down: [descriptor] });
-        await expect(handler.init()).rejects.toThrow('RTT down buffer 0 has invalid address or size');
+        handler.scanRange = handler.scanStride;
+        await expect(handler.init()).resolves.toBe(-1);
         expect(handler.getBufferInfo()).toBeNull();
         expect(processor.readBytes).not.toHaveBeenCalled();
     });
@@ -49,6 +50,34 @@ describe('RTT buffer descriptors', () => {
     it('does not initialize without active buffers', async () => {
         const { handler } = setup({ up: [{ address: 0, size: 0 }] });
         await expect(handler.init()).resolves.toBe(-1);
+    });
+
+    it.each([64, 256])('continues after bad counts and descriptors to a valid candidate at offset %i', async offset => {
+        const { processor, block } = setup({ up: [{}] });
+        const ram = new ArrayBuffer(512);
+        const bytes = new Uint8Array(ram);
+        const signature = new TextEncoder().encode('SEGGER RTT');
+        bytes.set(signature, 0);
+        new DataView(ram).setUint32(16, 99, true);
+        bytes.set(signature, 24);
+        new DataView(ram).setUint32(40, 1, true);
+        new DataView(ram).setUint32(52, BUFFER, true);
+        bytes.set(new Uint8Array(block, 0, 48), offset);
+        processor.readBlock.mockImplementation(async (address, count) => new Uint32Array(ram, address - CONTROL, count));
+        const handler = new RTTHandler(processor, { scanBlockSize: 256, scanStride: 256, scanRange: 512 });
+        await expect(handler.init()).resolves.toBe(1);
+        expect(handler.rttCtrlAddr).toBe(CONTROL + offset);
+        expect(handler.getBufferInfo()).toMatchObject({ pBuffer: BUFFER, SizeOfBuffer: 8 });
+    });
+
+    it('reads the rest of a candidate whose header begins near a window boundary', async () => {
+        const { processor, block } = setup({ up: [{}] });
+        const ram = new ArrayBuffer(96);
+        new Uint8Array(ram).set(new Uint8Array(block, 0, 48), 20);
+        processor.readBlock.mockImplementation(async (address, count) => new Uint32Array(ram, address - CONTROL, count));
+        const handler = new RTTHandler(processor, { scanBlockSize: 32, scanRange: 32 });
+        await expect(handler.init()).resolves.toBe(1);
+        expect(handler.rttCtrlAddr).toBe(CONTROL + 20);
     });
 });
 

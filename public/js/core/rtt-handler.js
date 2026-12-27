@@ -43,71 +43,69 @@ export class RTTHandler {
      * @returns {Promise<number>} Number of buffers found, or -1 if not found
      */
     async init() {
-        // Locate RTT control block
+        this.rttCtrlAddr = null;
+        this.numBufUp = 0;
+        this.numBufDown = 0;
+        this.bufUp = {};
+        this.bufDown = {};
+        this.isInitialized = false;
         console.log("Locating RTT control block...");
 
-        // Inspect windows with stride
         for (let offset = 0; offset < this.scanRange; offset += this.scanStride) {
-            console.log(`Scanning at 0x${(this.scanStartAddress + offset).toString(16)}`);
+            const windowStart = this.scanStartAddress + offset;
+            console.log(`Scanning at 0x${windowStart.toString(16)}`);
             try {
-                const data32 = await this.processor.readBlock(this.scanStartAddress + offset, this.scanBlockSize / 4);
-                const data = new Uint8Array(data32.buffer);
-                const hexIndex = this.toHexString(data).indexOf(this.rttSignature);
-                // Only accept matches on even hex-string indices, i.e. aligned
-                // to a byte boundary in the scanned memory.
-                if (hexIndex >= 0 && hexIndex % 2 === 0) {
-                    this.rttCtrlAddr = this.scanStartAddress + offset + hexIndex / 2;
-                    console.log(`Found at 0x${this.rttCtrlAddr.toString(16)}`);
-                    break;
+                const words = await this.processor.readBlock(windowStart, this.scanBlockSize / 4);
+                const data = new Uint8Array(words.buffer, words.byteOffset, words.byteLength);
+                const hex = this.toHexString(data);
+                for (let match = hex.indexOf(this.rttSignature); match !== -1;
+                    match = hex.indexOf(this.rttSignature, match + 1)) {
+                    if (match % 2 !== 0) continue;
+                    const address = windowStart + match / 2;
+                    try {
+                        const candidate = await this.parseControlBlock(data.subarray(match / 2), address);
+                        if (!candidate) continue;
+                        const { numBufUp, numBufDown, bufUp, bufDown, activeBuffers } = candidate;
+                        Object.assign(this, { rttCtrlAddr: address, numBufUp, numBufDown, bufUp, bufDown, isInitialized: true });
+                        console.log(`Found at 0x${address.toString(16)}: ${numBufUp} up buffers, ${numBufDown} down buffers`);
+                        return activeBuffers;
+                    } catch (error) {
+                        console.warn(`Ignoring RTT candidate at 0x${address.toString(16)}:`, error.message);
+                    }
                 }
             } catch (error) {
                 console.warn(`Scan error at offset 0x${offset.toString(16)}:`, error.message);
             }
         }
 
-        if (!this.rttCtrlAddr) {
-            console.log("RTT control block not found.");
-            return -1;
-        }
+        console.log("RTT control block not found.");
+        return -1;
+    }
 
-        // Load control block
-        const data32 = await this.processor.readBlock(this.rttCtrlAddr, this.scanBlockSize / 4);
-        const data = new Uint8Array(data32.buffer);
-        const dv = new DataView(data.buffer);
+    async parseControlBlock(data, address) {
+        const readCandidate = async (length) => {
+            const leadingBytes = address % 4;
+            const words = await this.processor.readBlock(address - leadingBytes, Math.ceil((leadingBytes + length) / 4));
+            return new DataView(words.buffer, words.byteOffset + leadingBytes, words.byteLength - leadingBytes);
+        };
+        let dv = data.byteLength < 24
+            ? await readCandidate(24)
+            : new DataView(data.buffer, data.byteOffset, data.byteLength);
+        const numBufUp = dv.getUint32(16, true);
+        const numBufDown = dv.getUint32(20, true);
+        if (numBufUp > this.maxBuffers || numBufDown > this.maxBuffers) return null;
 
-        // Number of up- and down-buffers
-        this.numBufUp = dv.getUint32(16, true);
-        this.numBufDown = dv.getUint32(20, true);
+        const descriptorsEnd = 24 + (numBufUp + numBufDown) * 24;
+        if (descriptorsEnd > dv.byteLength) dv = await readCandidate(descriptorsEnd);
 
-        // Sanity-check the control block metadata: unreasonable buffer counts
-        // mean the signature match was a false positive or the target memory
-        // is corrupt, and trusting them would make us read/write bogus
-        // addresses below.
-        if (this.numBufUp > this.maxBuffers || this.numBufDown > this.maxBuffers) {
-            console.warn(`RTT control block has implausible buffer counts (up=${this.numBufUp}, down=${this.numBufDown}); ignoring`);
-            this.rttCtrlAddr = null;
-            this.numBufUp = 0;
-            this.numBufDown = 0;
-            return -1;
-        }
-
-        const descriptorsEnd = 24 + (this.numBufUp + this.numBufDown) * 24;
-        if (descriptorsEnd > data.length) {
-            console.warn('RTT buffer descriptors extend beyond the scanned block; ignoring');
-            this.rttCtrlAddr = null;
-            this.numBufUp = 0;
-            this.numBufDown = 0;
-            return -1;
-        }
-
-        console.log(`RTT: ${this.numBufUp} up buffers, ${this.numBufDown} down buffers`);
-
+        const bufUp = {};
+        const bufDown = {};
         let activeBuffers = 0;
-        for (let index = 0; index < this.numBufUp + this.numBufDown; index++) {
-            const isUp = index < this.numBufUp;
-            const bufIndex = isUp ? index : index - this.numBufUp;
+        for (let index = 0; index < numBufUp + numBufDown; index++) {
+            const isUp = index < numBufUp;
+            const bufIndex = isUp ? index : index - numBufUp;
             const bufOffset = 24 + index * 24;
-            const buffers = isUp ? this.bufUp : this.bufDown;
+            const buffers = isUp ? bufUp : bufDown;
             const pBuffer = dv.getUint32(bufOffset + 4, true);
             const SizeOfBuffer = dv.getUint32(bufOffset + 8, true);
 
@@ -118,7 +116,7 @@ export class RTTHandler {
             }
 
             buffers[bufIndex] = {
-                bufAddr: this.rttCtrlAddr + bufOffset,
+                bufAddr: address + bufOffset,
                 pBuffer,
                 SizeOfBuffer,
                 WrOff: dv.getUint32(bufOffset + 12, true),
@@ -128,9 +126,7 @@ export class RTTHandler {
             activeBuffers++;
         }
 
-        if (!activeBuffers) return -1;
-        this.isInitialized = true;
-        return activeBuffers;
+        return activeBuffers ? { numBufUp, numBufDown, bufUp, bufDown, activeBuffers } : null;
     }
 
     toHexString(byteArray) {

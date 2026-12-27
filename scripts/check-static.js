@@ -4,6 +4,7 @@
 //   - every local src/href in index.html exists
 //   - every relative ES module import reachable from those scripts exists
 //   - every target listed in public/targets/index.json exists
+//   - the probe filters fetched at runtime exist
 //
 // public/lib/ is built from vendor/dapjs and is only checked with --with-lib.
 
@@ -46,6 +47,7 @@ while (scripts.length > 0) {
 }
 
 const index = JSON.parse(fs.readFileSync(path.join(publicDir, "targets", "index.json"), "utf8"));
+exists("targets/probe-filters.json", "WebUSB probe filters");
 for (const id of index.targets || []) {
   exists(`targets/${id}.json`, "targets/index.json");
 }

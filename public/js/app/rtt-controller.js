@@ -81,16 +81,19 @@ export function createRttController(ctx) {
 
     async function sendToRtt(data) {
         if (!rttHandler || !stateManager.getState().isRttConnected) {
-            return;
+            return false;
         }
         try {
             const bytes = new TextEncoder().encode(data);
             const result = await rttHandler.write(0, bytes);
             if (result < 0) {
                 log('RTT buffer full, data not sent', 'warning');
+                return false;
             }
+            return true;
         } catch (error) {
             log(`RTT send error: ${error.message}`, 'error');
+            return false;
         }
     }
 
@@ -201,7 +204,7 @@ export function createRttController(ctx) {
     }
 
     async function disconnectRtt() {
-        if (!connection || !session) return;
+        if (!connection) return;
         await finalizeRtt(connection, 'RTT Disconnected');
     }
 
