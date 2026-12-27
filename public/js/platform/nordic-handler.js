@@ -49,6 +49,26 @@ export class NordicHandler extends PlatformHandler {
         this.flashCtrl = targetConfig.flashController;
     }
 
+    validateFirmware(data, startAddress) {
+        const flashBase = Number(this.config.flash?.address);
+        const flashSize = Number(this.config.flash?.size);
+        const flashEnd = flashBase + flashSize;
+        if (!Number.isSafeInteger(flashBase) || flashBase < 0 || !Number.isSafeInteger(flashSize)
+            || flashSize <= 0 || flashEnd > 0x100000000) {
+            throw new Error('Target has invalid flash bounds');
+        }
+
+        if (!Number.isInteger(startAddress) || startAddress % 4 !== 0) {
+            throw new Error('Firmware start address must be word-aligned (4 bytes)');
+        }
+
+        const paddedLength = Math.ceil(data.length / 4) * 4;
+        if (paddedLength === 0) throw new Error('Firmware contains no data');
+        if (startAddress < flashBase || startAddress + paddedLength > flashEnd) {
+            throw new Error(`Firmware including word padding is outside target flash (0x${flashBase.toString(16)}–0x${flashEnd.toString(16)}, end exclusive)`);
+        }
+    }
+
     // =========================================================================
     // Recover: CTRL-AP mass erase
     // =========================================================================
@@ -224,12 +244,12 @@ export class NordicHandler extends PlatformHandler {
         // commit, whereas the register writes used to program it do not. Reading
         // the final word back guarantees it is committed before the device is
         // reset (without it the last word is silently lost when verify is skipped).
-        if (totalWords > 0) {
+        if (this.flashCtrl.type === 'rramc' && totalWords > 0) {
             const flushAddr = startAddress + (totalWords - 1) * 4;
             try {
                 await dap.readMem32(flushAddr);
             } catch (flushError) {
-                this.log(`Flash flush read-back failed at 0x${flushAddr.toString(16)}: ${flushError.message}`, 'warning');
+                throw new Error(`Flash flush read-back failed at 0x${flushAddr.toString(16)}: ${flushError.message}`, { cause: flushError });
             }
         }
 
@@ -326,7 +346,7 @@ export class NordicHandler extends PlatformHandler {
                 await dap.reset();
                 this.log('Fallback reset succeeded', 'success');
             } catch (fallbackError) {
-                this.log(`Fallback reset also failed: ${fallbackError.message}`, 'error');
+                throw new Error(`Fallback reset also failed: ${fallbackError.message}`, { cause: fallbackError });
             }
         }
     }

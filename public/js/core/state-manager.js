@@ -133,8 +133,8 @@ export class StateManager {
             }
             
             try {
-                await this._checkDeviceState();
-                await this._checkRttState();
+                await this._checkDeviceState(signal);
+                if (!signal.aborted) await this._checkRttState();
             } catch (error) {
                 if (!signal.aborted) {
                     await this._handleError(error);
@@ -147,7 +147,7 @@ export class StateManager {
     }
     
     // Check device state using DAPjs
-    async _checkDeviceState() {
+    async _checkDeviceState(signal) {
         if (!this._rttProcessor) {
             if (this._isDeviceConnected) {
                 this.setDeviceConnected(false);
@@ -159,14 +159,14 @@ export class StateManager {
             // Try to get core state to verify connection
             await this._rttProcessor.getState();
             
-            if (!this._isDeviceConnected) {
+            if (!signal.aborted && !this._isDeviceConnected) {
                 this.setDeviceConnected(true);
             }
         } catch (error) {
             // Device is not accessible
-            if (this._isDeviceConnected) {
+            if (!signal.aborted && this._isDeviceConnected) {
                 await this._handleError(new Error(`Device connection lost: ${error.message}`));
-                this.setDeviceConnected(false);
+                if (!signal.aborted) this.setDeviceConnected(false);
             }
         }
     }

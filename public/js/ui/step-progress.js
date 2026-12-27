@@ -39,7 +39,7 @@ function formatTime(seconds) {
  * @param {Array<string>} steps - Step names (or a single hint message)
  */
 export function renderStepPreview(steps) {
-    dom.stepPreviewList.innerHTML = '';
+    dom.stepPreviewList.replaceChildren();
     steps.forEach((step, i) => {
         if (i > 0) {
             const arrow = document.createElement('span');
@@ -62,6 +62,12 @@ export function isStepProgressVisible() {
     return dom.stepProgress.classList.contains('visible');
 }
 
+function createStepElement(tag, className) {
+    const element = document.createElement(tag);
+    element.className = className;
+    return element;
+}
+
 /**
  * Initialize the live step progress list for a new operation.
  * Cancels any pending auto-reset from a previous operation.
@@ -77,21 +83,23 @@ export function initStepProgress(steps) {
     dom.stepProgress.classList.add('visible');
     dom.stepPreview.style.display = 'none';
 
-    dom.stepList.innerHTML = '';
+    dom.stepList.replaceChildren();
     steps.forEach((step, i) => {
-        const li = document.createElement('li');
-        li.className = 'step-item';
+        const li = createStepElement('li', 'step-item');
         li.id = `step-${i}`;
-        li.innerHTML = `
-            <div class="step-indicator">${i + 1}</div>
-            <div class="step-content">
-                <span class="step-name">${step}</span>
-                <div class="step-progress-bar">
-                    <div class="step-progress-fill" id="step-fill-${i}"></div>
-                </div>
-                <div class="step-progress-text" id="step-text-${i}"></div>
-            </div>
-        `;
+        const indicator = createStepElement('div', 'step-indicator');
+        indicator.textContent = String(i + 1);
+        const content = createStepElement('div', 'step-content');
+        const name = createStepElement('span', 'step-name');
+        name.textContent = step;
+        const bar = createStepElement('div', 'step-progress-bar');
+        const fill = createStepElement('div', 'step-progress-fill');
+        fill.id = `step-fill-${i}`;
+        const text = createStepElement('div', 'step-progress-text');
+        text.id = `step-text-${i}`;
+        bar.appendChild(fill);
+        content.append(name, bar, text);
+        li.append(indicator, content);
         dom.stepList.appendChild(li);
     });
 }

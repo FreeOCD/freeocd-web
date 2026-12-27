@@ -32,6 +32,30 @@ describe('parseIntelHex', () => {
         expect([...parseIntelHex(hex).data]).toEqual([9]);
     });
 
+    it('keeps extended linear addresses unsigned through the last 32-bit address', () => {
+        const high = parseIntelHex([hexRecord(4, 0, [0x80, 0]), hexRecord(0, 1, [7]), EOF_RECORD].join('\n'));
+        expect(high.startAddress).toBe(0x80000001);
+        expect([...high.data]).toEqual([7]);
+        const last = parseIntelHex([hexRecord(4, 0, [0xFF, 0xFF]), hexRecord(0, 0xFFFF, [9]), EOF_RECORD].join('\n'));
+        expect(last.startAddress).toBe(0xFFFFFFFF);
+        expect([...last.data]).toEqual([9]);
+    });
+
+    it('rejects a record that would overflow the 32-bit address range', () => {
+        const hex = [hexRecord(4, 0, [0xFF, 0xFF]), hexRecord(0, 0xFFFF, [1, 2]), EOF_RECORD].join('\n');
+        expect(() => parseIntelHex(hex)).toThrow(/exceeds the 32-bit address range/);
+    });
+
+    it('requires a correctly formed EOF record', () => {
+        const data = hexRecord(0, 0, [1]);
+        expect(() => parseIntelHex(data)).toThrow(/Missing EOF/);
+        expect(() => parseIntelHex(`${data}\n${hexRecord(1, 1)}`)).toThrow(/Invalid EOF/);
+    });
+
+    it('rejects data after EOF', () => {
+        expect(() => parseIntelHex(`${EOF_RECORD}\n${hexRecord(0, 0, [1])}`)).toThrow(/Data after EOF.*line 2/);
+    });
+
     it('rejects a bad checksum with the line number', () => {
         const good = hexRecord(0, 0, [1, 2]);
         const bad = good.slice(0, -2) + '00';

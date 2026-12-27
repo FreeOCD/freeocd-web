@@ -17,7 +17,7 @@ const HEX_BODY_PATTERN = /^[0-9A-Fa-f]+$/;
  *   - startAddress: Starting address of the data
  *   - size: Size of the data in bytes
  * @throws {Error} If a record is malformed, a checksum fails, the image span
- *   exceeds MAX_IMAGE_SPAN, or no data is found
+ *   exceeds MAX_IMAGE_SPAN, no data is found, or EOF is missing
  */
 export function parseIntelHex(hexString) {
     const lines = hexString.split(/\r?\n/);
@@ -25,6 +25,7 @@ export function parseIntelHex(hexString) {
     let extendedAddress = 0;
     let minAddress = Infinity;
     let maxAddress = 0;
+    let foundEof = false;
 
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
         const line = lines[lineIndex].trim();
@@ -72,8 +73,14 @@ export function parseIntelHex(hexString) {
 
         switch (recordType) {
             case 0x00: { // Data record
+                if (foundEof) {
+                    throw new Error(`Data after EOF in HEX file at line ${lineNumber}`);
+                }
                 if (byteCount > 0) {
                     const fullAddress = extendedAddress + address;
+                    if (fullAddress + byteCount > 0x100000000) {
+                        throw new Error(`Data exceeds the 32-bit address range at line ${lineNumber}`);
+                    }
                     segments.push({ address: fullAddress, data: recordData });
                     minAddress = Math.min(minAddress, fullAddress);
                     maxAddress = Math.max(maxAddress, fullAddress + byteCount);
@@ -81,6 +88,10 @@ export function parseIntelHex(hexString) {
                 break;
             }
             case 0x01: // End of file
+                if (address !== 0 || byteCount !== 0 || foundEof) {
+                    throw new Error(`Invalid EOF record in HEX file at line ${lineNumber}`);
+                }
+                foundEof = true;
                 break;
 
             case 0x02: // Extended segment address
@@ -94,7 +105,7 @@ export function parseIntelHex(hexString) {
                 if (byteCount !== 2) {
                     throw new Error(`Invalid extended linear address record at line ${lineNumber}`);
                 }
-                extendedAddress = ((recordData[0] << 8) | recordData[1]) << 16;
+                extendedAddress = (((recordData[0] << 8) | recordData[1]) << 16) >>> 0;
                 break;
 
             case 0x03: // Start segment address
@@ -117,6 +128,9 @@ export function parseIntelHex(hexString) {
             `HEX file spans ${size} bytes (0x${minAddress.toString(16)}-0x${maxAddress.toString(16)}), ` +
             `exceeding the ${MAX_IMAGE_SPAN}-byte limit`
         );
+    }
+    if (!foundEof) {
+        throw new Error('Missing EOF record in HEX file');
     }
 
     // Convert to contiguous buffer

@@ -294,10 +294,10 @@ Copy the tables into a GitHub Issue or PR comment. Fill the **Status** column:
 | CIC-02 | High | Release pipeline stages | Lint → Build → Publish pipeline. Each stage gates the next via `needs`. | `release.yml` | 🤖 Verify `needs` dependency chain | |
 | CIC-03 | Medium | Build artifact verification | Built `dap.umd.js` verified for minimum file size (not suspiciously small). | `ci.yml`, `release.yml` | 🤖 Verify `stat -c%s` check with threshold | |
 | CIC-04 | Medium | Concurrency control | CI uses `cancel-in-progress: true`. Release tag runs never cancel (`cancel-in-progress` is true only for `pull_request` dry runs). | `ci.yml`, `release.yml` | 🤖 Verify `concurrency` blocks | |
-| CIC-05 | Medium | Matrix builds | DAP.js build verified on Node.js 22 and 24 in CI. Release workflow builds on Node.js 20 (minimum supported version documented in README). | `ci.yml`, `release.yml` | 🤖 Verify matrix definition covers the CI compat versions; verify release Node version matches the README "Prerequisites" section | |
+| CIC-05 | Medium | Matrix builds | CI builds DAP.js on Node.js 24 and 26. The release workflow builds on Node.js 26. | `ci.yml`, `release.yml` | 🤖 Verify the build matrix and release Node version match the README "Prerequisites" section | |
 | CIC-06 | Medium | Lint coverage | ESLint (JS), HTMLHint (HTML), JSON validation (target files) all run in CI. | `ci.yml`, `release.yml` | 🤖 Verify all three lint steps exist | |
 | CIC-07 | Low | SHA256 checksums | Release archive accompanied by `checksums-sha256.txt`. | `release.yml` | 🤖 Verify `sha256sum` step exists | |
-| CIC-08 | Low | Node version policy | Node versions follow a documented split: CI matrix runs forward-compat testing on recent LTS versions (currently 22, 24), while `release.yml` uses the minimum supported version (currently 20) declared in README. The artifact upload in CI must select one matrix leg to avoid duplicate-name collisions. | `ci.yml`, `release.yml`, `README.md` | 🤖 Verify the CI matrix and release Node version are both listed; verify the upload-artifact step's `if:` condition matches one entry in the CI matrix | |
+| CIC-08 | Low | Node version policy | Root tooling requires `^22.13.0 || ^24.0.0 || >=26.0.0`. CI lint/test and release builds use Node.js 26; the DAP.js build matrix runs on 24 and 26. The artifact upload in CI must select one matrix leg to avoid duplicate-name collisions. | `package.json`, `ci.yml`, `release.yml`, `README.md` | 🤖 Verify the engine range and matrix are documented and the upload-artifact condition matches one matrix entry | |
 | CIC-09 | Medium | GITHUB_STEP_SUMMARY | Lint results and build artifacts summarized in workflow summary. | `ci.yml`, `release.yml` | 🤖 Verify `GITHUB_STEP_SUMMARY` usage | |
 
 ## 10. Dependency Management (DEP)
@@ -307,7 +307,7 @@ Copy the tables into a GitHub Issue or PR comment. Fill the **Status** column:
 | DEP-01 | High | Lock file committed | `package-lock.json` committed and consistent with `package.json`. `npm ci` works in clean env. | `package-lock.json` | Run `npm ci` in a clean clone | |
 | DEP-02 | High | Submodule hygiene | `vendor/dapjs` submodule pinned to specific commit. `.gitmodules` path correct. | `.gitmodules`, `vendor/dapjs` | 🤖 Verify `.gitmodules` entry; run `git submodule status` | |
 | DEP-03 | Medium | Dev/prod separation | Root `package.json` contains only `devDependencies` (lint tools). No runtime dependencies — DAP.js built from submodule. | `package.json` | 🤖 Verify no `dependencies` section in root package.json | |
-| DEP-04 | Medium | DAPjs build reproducibility | `vendor/dapjs` build (`npm install && npm run build`) produces identical `dap.umd.js` output across Node versions. | `vendor/dapjs/` | Build on Node 20 and 22; diff outputs | |
+| DEP-04 | Medium | DAPjs build reproducibility | The root `npm run build` stages the DAP.js bundle and license and runs smoke/static checks. | `vendor/dapjs/`, `package.json` | Build on Node 24 and 26 with the same vendor lockfile; compare bundle bytes | |
 | DEP-05 | Low | Version ranges | Root devDependencies use caret (`^`) ranges. No wildcard (`*`) or exact versions without justification. | `package.json` | 🤖 Review version range specifiers | |
 
 ## 11. Accessibility (A11Y)
