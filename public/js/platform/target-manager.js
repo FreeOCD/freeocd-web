@@ -1,6 +1,15 @@
 // Target manager: loads target definitions and instantiates platform handlers.
 
 import { NordicHandler } from './nordic-handler.js';
+import { withFetchTimeout } from '../core/async-utils.js';
+
+async function fetchTargetJson(url, label, timeoutMs) {
+    return withFetchTimeout(async signal => {
+        const response = await fetch(url, { signal });
+        if (!response.ok) throw new Error(`Failed to load ${label}: ${response.status}`);
+        return response.json();
+    }, timeoutMs);
+}
 
 // Registry of platform handlers. Add new platforms here.
 const PLATFORM_HANDLERS = {
@@ -48,12 +57,8 @@ export class TargetManager {
      *   skipped.
      * @throws {Error} If the index itself cannot be loaded
      */
-    async loadTargetIndex(basePath = 'targets') {
-        const response = await fetch(`${basePath}/index.json`);
-        if (!response.ok) {
-            throw new Error(`Failed to load target index: ${response.status}`);
-        }
-        const index = await response.json();
+    async loadTargetIndex(basePath = 'targets', timeoutMs) {
+        const index = await fetchTargetJson(`${basePath}/index.json`, 'target index', timeoutMs);
         const rawIds = Array.isArray(index.targets) ? index.targets : [];
 
         // Deduplicate IDs while preserving order, and drop empty/non-string entries.
@@ -78,15 +83,7 @@ export class TargetManager {
         const failedIds = [];
         const entries = await Promise.all(ids.map(async (id) => {
             try {
-                const res = await fetch(`${basePath}/${id}.json`);
-                if (!res.ok) {
-                    console.warn(
-                        `Failed to load target "${id}" (${basePath}/${id}.json): HTTP ${res.status}`
-                    );
-                    failedIds.push(id);
-                    return null;
-                }
-                const def = await res.json();
+                const def = await fetchTargetJson(`${basePath}/${id}.json`, `target ${id}`, timeoutMs);
                 // Cache the full definition so loadTarget(id) is a no-op fetch.
                 this._targetDefCache.set(id, def);
                 return {
@@ -121,17 +118,13 @@ export class TargetManager {
      * @returns {Promise<object>} The target configuration object
      * @throws {Error} If loading fails
      */
-    async loadTarget(targetId, basePath = 'targets') {
+    async loadTarget(targetId, basePath = 'targets', timeoutMs) {
         const cached = this._targetDefCache.get(targetId);
         if (cached) {
             this.currentTarget = cached;
             return this.currentTarget;
         }
-        const response = await fetch(`${basePath}/${targetId}.json`);
-        if (!response.ok) {
-            throw new Error(`Failed to load target ${targetId}: ${response.status}`);
-        }
-        const def = await response.json();
+        const def = await fetchTargetJson(`${basePath}/${targetId}.json`, `target ${targetId}`, timeoutMs);
         this._targetDefCache.set(targetId, def);
         this.currentTarget = def;
         return this.currentTarget;

@@ -16,13 +16,13 @@ import { sleep } from './async-utils.js';
 
 // DP Register constants (from DAP.js dap/enums.ts)
 export const DP_REG_SELECT = 0x8;  // AP Select register (write only)
-export const DP_REG_RDBUFF = 0xC;  // Read Buffer register (read only)
+const DP_REG_RDBUFF = 0xC;  // Read Buffer register (read only)
 
 // DAP Port and Transfer Mode constants (from DAP.js proxy/enums.ts)
 export const DAP_PORT_DEBUG = 0x00;
 export const DAP_PORT_ACCESS = 0x01;
 export const DAP_TRANSFER_WRITE = 0x00;
-export const DAP_TRANSFER_READ = 0x02;
+const DAP_TRANSFER_READ = 0x02;
 
 // Bank Select Mask constants (from DAP.js dap/enums.ts)
 const BANK_SELECT_APSEL = 0xFF000000;
@@ -50,7 +50,7 @@ export const CSW_VALUE = 0x23000052;
  * @param {number} regOffset - Register offset
  * @returns {number} DP.SELECT value
  */
-export function createSelectValue(apNum, regOffset) {
+function createSelectValue(apNum, regOffset) {
     const apsel = (apNum << 24) & BANK_SELECT_APSEL;
     const apbanksel = regOffset & BANK_SELECT_APBANKSEL;
     return apsel | apbanksel;
@@ -61,7 +61,7 @@ export function createSelectValue(apNum, regOffset) {
  * @param {number} regOffset - Register offset
  * @returns {number} Transfer register value (A[3:2] bits)
  */
-export function getTransferRegister(regOffset) {
+function getTransferRegister(regOffset) {
     return regOffset & 0x0C;
 }
 
@@ -109,7 +109,7 @@ const transferProxyCache = new WeakMap();
  * @returns {object} Proxy object with transfer method
  * @throws {Error} If proxy not found
  */
-export function getTransferProxy(dap) {
+function getTransferProxy(dap) {
     const cached = transferProxyCache.get(dap);
     if (cached) {
         return cached;

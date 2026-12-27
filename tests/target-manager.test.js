@@ -10,6 +10,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
 });
@@ -43,6 +44,27 @@ describe('TargetManager with the shipped targets', () => {
 });
 
 describe('TargetManager error handling', () => {
+    it.each(['index.json', `${index.targets[0]}.json`])('aborts a stalled body for %s', async stalledPath => {
+        vi.useFakeTimers();
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        let stalledSignal;
+        fetch.mockImplementation(async (url, { signal }) => {
+            if (url !== `targets/${stalledPath}`) return Response.json(index);
+            stalledSignal = signal;
+            return {
+                ok: true,
+                json: () => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+            };
+        });
+        const loading = new TargetManager().loadTargetIndex('targets', 25);
+        const result = stalledPath === 'index.json'
+            ? expect(loading).rejects.toThrow('Request timed out after 25 ms')
+            : expect(loading).resolves.toEqual({ targets: [], failedIds: [index.targets[0]] });
+        await vi.advanceTimersByTimeAsync(25);
+        await result;
+        expect(stalledSignal.aborted).toBe(true);
+    });
+
     it('skips invalid, duplicate and missing targets', async () => {
         vi.spyOn(console, 'warn').mockImplementation(() => {});
         const real = index.targets[0];

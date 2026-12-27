@@ -20,7 +20,10 @@ vi.mock('../public/js/ui/step-progress.js', () => ({
 
 const target = JSON.parse(readFileSync(new URL('../public/targets/nordic/nrf54/nrf54l15.json', import.meta.url), 'utf8'));
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+});
 
 describe('Flash preflight', () => {
     it.each([
@@ -64,6 +67,64 @@ describe('Flash preflight', () => {
     it('rejects padding that crosses a declared flash boundary even when the data fits', () => {
         const handler = new NordicHandler({ ...target, flash: { address: 0, size: 7 } }, vi.fn());
         expect(() => handler.validateFirmware(new Uint8Array(3), 4)).toThrow(/outside target flash/);
+    });
+});
+
+describe('Post-connect operation deadline', () => {
+    it.each(['erase', 'write', 'verify'])('times out during %s and holds the lease through USB cleanup', async phase => {
+        vi.useFakeTimers();
+        const held = Promise.withResolvers();
+        const closing = Promise.withResolvers();
+        const wire = { open: vi.fn(), close: vi.fn(() => closing.promise), write: vi.fn() };
+        class ADI {
+            constructor(transport) { this.transport = transport; }
+            connect() { return this.transport.open(); }
+            disconnect() {}
+        }
+        vi.stubGlobal('navigator', { usb: { requestDevice: vi.fn().mockResolvedValue({ productName: 'CMSIS-DAP Test' }) } });
+        vi.stubGlobal('DAPjs', { WebUSB: function () { return wire; }, ADI });
+        const wait = vi.fn(async dap => {
+            await held.promise;
+            await dap.transport.write('late');
+        });
+        const handler = {
+            validateFirmware: vi.fn(),
+            recover: phase === 'erase' ? wait : vi.fn(dap => dap),
+            createFreshDap: async transport => new ADI(transport),
+            flash: phase === 'write' ? wait : vi.fn(),
+            verify: wait,
+            reset: vi.fn()
+        };
+        const ctx = {
+            dom: { verifyCheckbox: { checked: true } },
+            targetManager: { createHandler: () => handler, getUsbFilters: () => [{ vendorId: 1 }], hasCapability: () => true },
+            stateManager: {
+                stopPolling: vi.fn(), setRttConnected: vi.fn(), setDeviceConnected: vi.fn(), setRttComponents: vi.fn()
+            },
+            getSelectDeviceOptions: () => ({}),
+            getParsedFirmware: () => ({ startAddress: 0, size: 4, data: new Uint8Array(4) }),
+            setButtonsEnabled: vi.fn(),
+            updateStatus: vi.fn()
+        };
+        log.mockClear();
+        const controller = createFlashController(ctx, { flashTimeoutMs: 3000, recoverTimeoutMs: 25 });
+        const running = phase === 'erase' ? controller.runRecover() : controller.runFlash();
+        await vi.advanceTimersByTimeAsync(phase === 'erase' ? 25 : 3000);
+        expect(wait).toHaveBeenCalledOnce();
+        expect(wire.close).toHaveBeenCalledOnce();
+        expect(operationLock.isAnyLocked()).toBe(true);
+        expect(ctx.setButtonsEnabled).toHaveBeenLastCalledWith(false);
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('timed out'), 'error');
+        expect(log.mock.calls.some(([message]) => message.includes('state may be indeterminate'))).toBe(phase !== 'verify');
+
+        closing.resolve();
+        await running;
+        expect(operationLock.isAnyLocked()).toBe(false);
+        expect(ctx.setButtonsEnabled).toHaveBeenLastCalledWith(true);
+        held.resolve();
+        await expect(wait.mock.results[0].value).rejects.toThrow('timed out');
+        expect(wire.write).not.toHaveBeenCalled();
+        expect(handler.reset).not.toHaveBeenCalled();
     });
 });
 

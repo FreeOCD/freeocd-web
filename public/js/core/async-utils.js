@@ -27,3 +27,15 @@ export function withTimeout(promise, ms, label) {
     });
     return Promise.race([promise, timeout]).finally(() => clearTimeout(timerId));
 }
+
+export async function withFetchTimeout(run, timeoutMs = 10_000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error(`Request timed out after ${timeoutMs} ms`)), timeoutMs);
+    try {
+        return await run(controller.signal);
+    } catch (error) {
+        throw controller.signal.reason ?? error;
+    } finally {
+        clearTimeout(timer);
+    }
+}

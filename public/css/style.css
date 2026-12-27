@@ -1076,6 +1076,15 @@ footer a:hover {
 }
 
 @media (max-width: 480px) {
+    .debug-controls-row {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .debug-controls-row .collapsible {
+        min-width: 0;
+    }
+
     h1 {
         font-size: 20px;
     }

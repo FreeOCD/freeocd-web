@@ -23,7 +23,7 @@ import { ConnectionSession } from './connection-session.js';
 // Step definitions for each operation mode
 export const FLASH_STEPS_VERIFY = ['🔌 Connect', '🗑️ Mass Erase', '📤 Flash', '✅ Verify', '🔄 Reset'];
 export const FLASH_STEPS_NO_VERIFY = ['🔌 Connect', '🗑️ Mass Erase', '📤 Flash', '🔄 Reset'];
-export const RECOVER_STEPS = ['🔌 Connect', '🗑️ Mass Erase', '🔄 Reset'];
+const RECOVER_STEPS = ['🔌 Connect', '🗑️ Mass Erase', '🔄 Reset'];
 
 /**
  * Create the flash/recover controller
@@ -37,7 +37,7 @@ export const RECOVER_STEPS = ['🔌 Connect', '🗑️ Mass Erase', '🔄 Reset'
  *   - setButtonsEnabled {function}
  * @returns {object} Flash/Recover controller
  */
-export function createFlashController(ctx) {
+export function createFlashController(ctx, { flashTimeoutMs = 120_000, recoverTimeoutMs = 60_000 } = {}) {
     const { targetManager, stateManager } = ctx;
     let activeOperation;
 
@@ -112,6 +112,8 @@ export function createFlashController(ctx) {
         };
         let dap;
         let stepIdx = 0;
+        let operationTimer;
+        let modifyingFirmware = false;
 
         // Small helper so step bookkeeping cannot drift between operations
         const stepper = {
@@ -146,20 +148,32 @@ export function createFlashController(ctx) {
             log('DAP connected', 'success');
             stepper.done();
 
+            const timeoutMs = type === 'FLASH' ? flashTimeoutMs : recoverTimeoutMs;
+            operationTimer = setTimeout(() => {
+                controller.abort(new Error(`${title} timed out after ${timeoutMs} ms`));
+                if (modifyingFirmware) {
+                    log('Device state may be indeterminate after a timeout during erase or write. Run Flash or Recover again.', 'warning');
+                }
+            }, timeoutMs);
+
             // Step: Mass Erase
             stepper.begin();
+            modifyingFirmware = true;
             dap = await untilDisconnected(() => handler.recover(dap, (p) => stepper.progress(p)));
+            modifyingFirmware = false;
             stepper.done();
 
             // Middle steps (Flash / Verify)
             if (middle) {
-                dap = await middle({ handler, dap, session, stepper, untilDisconnected });
+                dap = await middle({ handler, dap, session, stepper, untilDisconnected,
+                    setModifyingFirmware: value => { modifyingFirmware = value; } });
             }
 
             // Step: Reset
             stepper.begin();
             await untilDisconnected(() => handler.reset(dap));
             stepper.done();
+            clearTimeout(operationTimer);
 
             log('Disconnecting...', 'info');
             await session.dispose();
@@ -172,6 +186,7 @@ export function createFlashController(ctx) {
             failStep(stepIdx);
             ctx.updateStatus('Operation failed', false, false);
         } finally {
+            clearTimeout(operationTimer);
             await session.dispose();
 
             activeOperation = null;
@@ -203,7 +218,7 @@ export function createFlashController(ctx) {
             title: 'Flash',
             steps,
             firmware: parsedFirmware,
-            middle: async ({ handler, dap, session, stepper, untilDisconnected }) => {
+            middle: async ({ handler, dap, session, stepper, untilDisconnected, setModifyingFirmware }) => {
                 log(`Firmware: ${parsedFirmware.size} bytes at 0x${parsedFirmware.startAddress.toString(16)}`, 'info');
 
                 // Step: Flash
@@ -216,8 +231,10 @@ export function createFlashController(ctx) {
                 const flashDap = session.track(await untilDisconnected(() => handler.createFreshDap(transport)));
                 await untilDisconnected(() => sleep(DAP_RECONNECT_DELAY_MS));
 
+                setModifyingFirmware(true);
                 await untilDisconnected(() => handler.flash(flashDap, parsedFirmware.data, parsedFirmware.startAddress,
                     (p) => stepper.progress(p, `Flashing: ${Math.round(p)}%`)));
+                setModifyingFirmware(false);
                 stepper.done();
 
                 // Step: Verify (optional)

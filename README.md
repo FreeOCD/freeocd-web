@@ -86,6 +86,10 @@ Open `http://localhost:8000` in Chrome or Edge.
 4. Click **Disconnect RTT** to close the connection
 5. Disconnect RTT before using Flash or Recover, then reconnect manually after completion
 
+RTT output is rendered as plain text, not as an ANSI terminal. **Save Log** saves
+the retained terminal text, including decoded control characters, without
+interpreting them. Sending is available only when RTT down channel 0 exists.
+
 ## Supported Browsers
 
 WebUSB is required. The following browsers are supported:
@@ -238,27 +242,30 @@ Target definitions are JSON files in `public/targets/<platform>/<family>/<mcu>.j
 
 **Flash Operation**
 1. User selects target MCU and HEX file
-2. `runFlash()` acquires operation lock
-3. Disconnect RTT if connected
+2. User disconnects RTT if connected
+3. `runFlash()` acquires the operation lock
 4. Connect via WebUSB and DAP
 5. Call `handler.recover()` for mass erase
 6. Create fresh DAP connection
 7. Call `handler.flash()` to write firmware
 8. If verify enabled, call `handler.verify()`
 9. Call `handler.reset()` to restart device
-10. Release lock and cleanup
+10. Clean up the connection, then release the lock
 
 **RTT Connection**
 1. User clicks "Connect RTT"
 2. `connectRtt()` acquires RTT lock
 3. Connect via WebUSB and DAP
-4. Halt and reset target
+4. Soft reset the target, wait for it to settle, then halt it
 5. Scan memory for RTT control block signature
 6. Initialize RTT handler with buffer info
 7. Resume target
 8. Start StateManager polling (1s interval)
-9. Start RTT data polling (configurable interval)
-10. Enable terminal for bidirectional communication
+9. Poll RTT up channel 0 when available (configurable interval)
+10. Enable terminal input when RTT down channel 0 is available
+
+Soft and hard resets issued from the connected debugger rescan the RTT control
+block before using the terminal buffers again.
 
 ## Project Structure
 
