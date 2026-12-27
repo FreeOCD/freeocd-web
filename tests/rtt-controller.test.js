@@ -84,6 +84,36 @@ afterEach(() => {
 });
 
 describe('RTT lifecycle', () => {
+    it('reports an actionable probe connection error', async () => {
+        const { controller, ctx, processor } = setup(vi.fn().mockResolvedValue(device));
+        processor.connect.mockRejectedValueOnce(new DOMException('Probe busy', 'InvalidStateError'));
+        await controller.connectRtt();
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('The probe is not ready'), 'error');
+        expect(ctx.updateStatus).toHaveBeenLastCalledWith('RTT connection failed', false, false);
+        expect(processor.softReset).not.toHaveBeenCalled();
+    });
+
+    it.each([0, 1, 2])('reports the result of an initial RTT scan with %i read failures', async failedReads => {
+        const { RTTHandler } = await vi.importActual('../public/js/core/rtt-handler.js');
+        const { controller, ctx, processor } = setup(vi.fn().mockResolvedValue(device));
+        processor.readBlock = vi.fn().mockResolvedValue(new Uint32Array(1024));
+        for (let i = 0; i < failedReads; i++) processor.readBlock.mockRejectedValueOnce(new Error('DAP read rejected'));
+        initRtt.mockImplementationOnce(options => new RTTHandler(processor, { scanRange: 0x1000 }).init(options));
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(RTT_RESET_SETTLE_MS);
+        await connecting;
+        expect(ctx.updateStatus).toHaveBeenLastCalledWith('RTT connection failed', false, false);
+        expect(processor.resume).toHaveBeenCalledOnce();
+        expect(log).toHaveBeenCalledWith(expect.stringContaining(failedReads === 2
+            ? 'RTT scan memory read failed for all 2 windows'
+            : 'RTT control block not found'), 'error');
+        if (failedReads === 1) {
+            expect(log).toHaveBeenCalledWith('RTT scan could not read 1 of 2 windows. First error: DAP read rejected', 'warning');
+        } else {
+            expect(log).not.toHaveBeenCalledWith(expect.stringContaining('RTT scan could not read'), 'warning');
+        }
+    });
+
     it.each(['reset', 'scan'])('times out the initial %s, cleans up, and ignores its result after reconnect', async stage => {
         const pending = Promise.withResolvers();
         const { controller, ctx, processor, close } = setup(vi.fn().mockResolvedValue(device), { connectStageTimeoutMs: 25 });

@@ -68,6 +68,10 @@ $ python3 -m http.server 8000 -d public
 
 Open `http://localhost:8000` in Chrome or Edge.
 
+When using other static hosting, serve `.mjs` files with a JavaScript MIME type
+such as `text/javascript`; browsers reject ES modules served as plain text or
+binary downloads.
+
 ### Usage
 
 #### Flashing Firmware

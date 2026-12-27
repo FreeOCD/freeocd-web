@@ -6,9 +6,12 @@ import { WebUSBTransport } from '../transport/webusb-transport.js';
 import { withTimeout } from '../core/async-utils.js';
 import { DAP_DISCONNECT_TIMEOUT_MS } from '../core/constants.js';
 
-async function closeUsb(transport) {
+const PARTIAL_USB_CLOSE_TIMEOUT_MS = 2000;
+const openingDevices = new WeakSet();
+
+async function closeUsb(closing, timeoutMs = DAP_DISCONNECT_TIMEOUT_MS) {
     try {
-        await withTimeout(transport.close(), DAP_DISCONNECT_TIMEOUT_MS, 'USB close');
+        await withTimeout(closing, timeoutMs, 'USB close');
     } catch (_) { /* device may already be gone */ }
 }
 
@@ -18,8 +21,8 @@ export class ConnectionSession {
         this._beforeWrite = beforeWrite;
         this._transport = null;
         this._dapTransport = null;
-        this._openingTransport = false;
         this._transportOpened = false;
+        this._openFailed = false;
         this._disconnectables = [];
         this._disposePromise = null;
     }
@@ -41,6 +44,7 @@ export class ConnectionSession {
         this._transport = usb;
         const transport = await usb.selectDevice(usbFilters, options);
         assertOpenAllowed();
+        const device = usb.getDevice();
         const assertUsable = () => {
             signal?.throwIfAborted();
             if (this._transport !== usb) throw new Error('Session already disposed');
@@ -50,16 +54,29 @@ export class ConnectionSession {
             get packetSize() { return transport.packetSize; },
             async open() {
                 assertOpenAllowed();
-                session._openingTransport = true;
+                if (openingDevices.has(device)) {
+                    throw new Error('This probe is still finishing a previous connection attempt. Wait, or reconnect the probe.');
+                }
+                openingDevices.add(device);
+                session._openFailed = false;
+                let opened = false;
+                let closing;
+                const releaseDevice = () => openingDevices.delete(device);
                 try {
                     await transport.open();
+                    opened = true;
                     assertOpenAllowed();
                     session._transportOpened = true;
                 } catch (error) {
-                    if (signal?.aborted || session._disposePromise) await closeUsb(transport);
+                    session._openFailed = true;
+                    if (device.opened ?? opened) {
+                        closing = Promise.resolve().then(() => device.opened ? device.close() : transport.close());
+                        await closeUsb(closing, PARTIAL_USB_CLOSE_TIMEOUT_MS);
+                    }
                     throw error;
                 } finally {
-                    session._openingTransport = false;
+                    if (closing) closing.then(releaseDevice, releaseDevice);
+                    else releaseDevice();
                 }
             },
             async close() {
@@ -140,6 +157,7 @@ export class ConnectionSession {
         const disconnectables = this._disconnectables;
         this._disconnectables = [];
         const transport = this._transport?.getTransport();
+        const device = this._transport?.getDevice();
         this._dapTransport = null;
         this._disposePromise = Promise.resolve().then(async () => {
             for (const obj of disconnectables.reverse()) {
@@ -148,8 +166,9 @@ export class ConnectionSession {
                     await withTimeout(obj.disconnect(), DAP_DISCONNECT_TIMEOUT_MS, 'DAP disconnect');
                 } catch (_) { /* ignore: device may already be gone */ }
             }
-            if (transport && !this._openingTransport && (this._signal?.aborted || this._transportOpened)) {
-                await closeUsb(transport);
+            if (transport && !openingDevices.has(device) && !this._openFailed
+                && (this._transportOpened || (this._signal?.aborted && device?.opened !== false))) {
+                await closeUsb(Promise.resolve().then(() => transport.close()));
             }
         }).finally(() => {
             this._transport = null;

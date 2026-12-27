@@ -28,6 +28,39 @@ function setup({ up = [], down = [] } = {}) {
 }
 
 describe('RTT buffer descriptors', () => {
+    it('reports an all-window memory read failure with the original cause', async () => {
+        const failure = new Error('DAP transfer failed');
+        const readBlock = vi.fn().mockRejectedValue(failure);
+        const warn = vi.fn();
+        const handler = new RTTHandler({ readBlock }, { scanRange: 0x1000 });
+        await expect(handler.init({ onScanWarning: warn })).rejects.toMatchObject({
+            message: expect.stringContaining('RTT scan memory read failed for all 2 windows'),
+            cause: failure
+        });
+        expect(readBlock).toHaveBeenCalledTimes(2);
+        expect(warn).not.toHaveBeenCalled();
+        expect(handler.isInitialized).toBe(false);
+    });
+
+    it.each([0, 1])('summarizes incomplete scans only when a read failed (%i)', async failedReads => {
+        const readBlock = vi.fn().mockResolvedValue(new Uint32Array(1024));
+        if (failedReads) readBlock.mockRejectedValueOnce(new Error('DAP transfer failed'));
+        const warn = vi.fn();
+        const handler = new RTTHandler({ readBlock }, { scanRange: 0x1000 });
+        await expect(handler.init({ onScanWarning: warn })).resolves.toBe(-1);
+        expect(readBlock).toHaveBeenCalledTimes(2);
+        expect(warn).toHaveBeenCalledTimes(failedReads);
+        if (failedReads) expect(warn).toHaveBeenCalledWith('RTT scan could not read 1 of 2 windows. First error: DAP transfer failed');
+    });
+
+    it('still finds a valid block after an unreadable window', async () => {
+        const { handler, processor } = setup({ up: [{}] });
+        processor.readBlock.mockRejectedValueOnce(new Error('DAP transfer failed'));
+        const warn = vi.fn();
+        await expect(handler.init({ onScanWarning: warn })).resolves.toBe(1);
+        expect(warn).not.toHaveBeenCalled();
+    });
+
     it.each([['up', 4, BUFFER + 0x100], ['up', 8, 0], ['down', 4, BUFFER + 0x100], ['down', 8, 0]])(
         'rejects stale %s ring access when descriptor field %i changes',
         async (direction, field, value) => {
