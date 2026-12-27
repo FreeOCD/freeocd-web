@@ -249,7 +249,6 @@ export function createRttController(ctx) {
                 try {
                     if (rttHandler && stateManager.getState().isRttConnected) {
                         const data = await rttHandler.read(0);
-                        if (signal.aborted) return;
                         if (data.length > 0) {
                             const text = new TextDecoder().decode(data);
                             if (terminal) {
@@ -257,15 +256,15 @@ export function createRttController(ctx) {
                             }
                         }
 
+                        if (signal.aborted) return;
                         const bufInfo = rttHandler.getBufferInfo(0, true);
                         if (terminal && bufInfo) {
                             terminal.updateBufferInfo(bufInfo);
                         }
                     }
                 } catch (error) {
-                    if (!signal.aborted) {
-                        log(`RTT data polling error: ${error.message}`, 'warning');
-                    }
+                    if (signal.aborted) return;
+                    log(`RTT data polling error: ${error.message}`, 'warning');
                 }
 
                 await sleep(rttPollingInterval);

@@ -4,12 +4,17 @@ import { createRttController } from '../public/js/app/rtt-controller.js';
 import { StateManager } from '../public/js/core/state-manager.js';
 
 const { init, disable, enable } = vi.hoisted(() => ({ init: vi.fn(), disable: vi.fn(), enable: vi.fn() }));
+const { read, getBufferInfo, write } = vi.hoisted(() => ({
+    read: vi.fn().mockResolvedValue(new Uint8Array()),
+    getBufferInfo: vi.fn(),
+    write: vi.fn()
+}));
 
 vi.mock('../public/js/core/rtt-handler.js', () => ({
     RTTHandler: class {
         init = vi.fn().mockResolvedValue(1);
-        read = vi.fn().mockResolvedValue(new Uint8Array());
-        getBufferInfo = vi.fn();
+        read = read;
+        getBufferInfo = getBufferInfo;
     }
 }));
 
@@ -18,6 +23,7 @@ vi.mock('../public/js/core/terminal.js', () => ({
         init = init;
         disable = disable;
         enable = enable;
+        write = write;
         focus = vi.fn();
     }
 }));
@@ -105,6 +111,28 @@ describe('RTT lifecycle', () => {
 
         await controller.handleUsbDisconnect(device);
         expect(processor.disconnect).toHaveBeenCalledOnce();
+    });
+
+    it('renders bytes already read when disconnect interrupts an in-flight poll', async () => {
+        const { promise, resolve } = Promise.withResolvers();
+        read.mockReturnValueOnce(promise);
+        const { controller } = setup(vi.fn().mockResolvedValue(device));
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        await connecting;
+        expect(read).toHaveBeenCalledExactlyOnceWith(0);
+
+        await controller.disconnectRtt();
+        expect(operationLock.isAnyLocked()).toBe(false);
+        expect(write).not.toHaveBeenCalled();
+
+        resolve(new TextEncoder().encode('last RTT bytes'));
+        await promise;
+        expect(write).toHaveBeenCalledExactlyOnceWith('last RTT bytes', 'output');
+        expect(getBufferInfo).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(read).toHaveBeenCalledTimes(1);
     });
 
     it('finalizes an owned unplug during connection without publishing the pending session', async () => {
