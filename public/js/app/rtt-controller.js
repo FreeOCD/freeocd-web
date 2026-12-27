@@ -55,6 +55,9 @@ function createDapQueue() {
             for (const task of pending.splice(0)) task.reject(signal.reason);
             if (active && !active.drainResult) active.reject(signal.reason);
             return draining;
+        },
+        abandonActive() {
+            active?.reject(signal.reason);
         }
     };
 }
@@ -131,7 +134,8 @@ export function createRttController(ctx) {
         }
         try {
             const bytes = new TextEncoder().encode(data);
-            const result = await queue.runDapOp(() => handler.write(0, bytes));
+            const result = await queue.runDapOp(() => handler.write(0, bytes), { drainResult: true });
+            if (result > 0) return true;
             if (queue.signal.aborted) return false;
             if (result < 0) {
                 log('RTT buffer full, data not sent', 'warning');
@@ -280,6 +284,7 @@ export function createRttController(ctx) {
                         await withTimeout(draining, DAP_DISCONNECT_TIMEOUT_MS, 'RTT operation drain');
                     } catch (error) {
                         attempt.transportAbort.abort(error);
+                        attempt.dapQueue.abandonActive();
                         log(error.message, 'warning');
                     }
                 }

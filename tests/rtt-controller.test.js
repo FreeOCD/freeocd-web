@@ -129,6 +129,37 @@ describe('RTT lifecycle', () => {
         expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:log');
     });
 
+    it.each([[2, true], [0, false], [-1, false]])('returns the in-flight send result %i on disconnect', async (written, succeeded) => {
+        const { controller } = setup(vi.fn().mockResolvedValue(device));
+        const delivery = Promise.withResolvers();
+        send.mockReturnValueOnce(delivery.promise);
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        await connecting;
+        const sending = terminalOptions.mock.lastCall[0].onSend('x\n');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(send).toHaveBeenCalledExactlyOnceWith(0, Uint8Array.of(120, 10));
+        const disconnecting = controller.disconnectRtt();
+        delivery.resolve(written);
+        await expect(sending).resolves.toBe(succeeded);
+        await disconnecting;
+    });
+
+    it('only waits for an in-flight send until the disconnect drain deadline', async () => {
+        const { controller } = setup(vi.fn().mockResolvedValue(device));
+        send.mockReturnValueOnce(new Promise(() => {}));
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        await connecting;
+        const sending = terminalOptions.mock.lastCall[0].onSend('x\n');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(send).toHaveBeenCalledOnce();
+        const disconnecting = controller.disconnectRtt();
+        await vi.advanceTimersByTimeAsync(DAP_DISCONNECT_TIMEOUT_MS);
+        await expect(sending).resolves.toBe(false);
+        await disconnecting;
+    });
+
     it('cancels queued work and discards an old poll result after reconnect', async () => {
         const { controller, processor } = setup(vi.fn().mockResolvedValue(device));
         const stalled = Promise.withResolvers();
