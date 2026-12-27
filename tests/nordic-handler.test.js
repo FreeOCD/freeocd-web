@@ -17,6 +17,17 @@ afterEach(() => {
 });
 
 describe('Nordic required steps', () => {
+    it('rejects a malformed controller address before erase or DAP writes', async () => {
+        const flashController = { ...target.flashController, base: '0x5004B000junk' };
+        const handler = new NordicHandler({ ...target, flashController }, vi.fn());
+        expect(() => handler.validateFirmware(Uint8Array.of(1), 0)).toThrow('flashController.base');
+        await expect(handler.recover({}, vi.fn())).rejects.toThrow('flashController.base');
+        await expect(handler.flash({}, Uint8Array.of(1), 0, vi.fn())).rejects.toThrow('flashController.base');
+        expect(readAPReg).not.toHaveBeenCalled();
+        expect(writeAPReg).not.toHaveBeenCalled();
+        expect(rawDapTransferWrite).not.toHaveBeenCalled();
+    });
+
     it.each([undefined, { type: 'unknown' }])('rejects an unsupported flash controller before erase or programming (%j)', async flashController => {
         const handler = new NordicHandler({ ...target, flashController }, vi.fn());
         expect(() => handler.validateFirmware(Uint8Array.of(1), 0)).toThrow('Unsupported flash controller type');

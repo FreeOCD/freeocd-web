@@ -45,4 +45,41 @@ describe('Operation log limits', () => {
         expect(element.children).toHaveLength(2000);
         expect(element.firstChild.textContent).toContain('entry 1\n');
     });
+
+    it('coalesces 10,000 autoscroll updates into one layout read and keeps the retention caps', () => {
+        const frames = [];
+        vi.stubGlobal('requestAnimationFrame', fn => frames.push(fn));
+        const height = vi.fn(() => 300);
+        const container = { get scrollHeight() { return height(); }, scrollTop: 0 };
+        let enabled = true;
+        initLogger({ element, container, autoScroll: () => enabled });
+        for (let i = 0; i < 10_000; i++) log(`entry ${i} ${'x'.repeat(128)}`);
+        expect(element.children.length).toBeLessThanOrEqual(2000);
+        expect(element.textContent.length).toBeLessThanOrEqual(200000);
+        expect(element.textContent).toContain('entry 9999');
+        expect(frames).toHaveLength(1);
+        expect(height).not.toHaveBeenCalled();
+        frames.shift()();
+        expect(height).toHaveBeenCalledOnce();
+        expect(container.scrollTop).toBe(300);
+        log('pending');
+        enabled = false;
+        frames.shift()();
+        expect(height).toHaveBeenCalledOnce();
+    });
+
+    it('scrolls synchronously without animation frames and does not scroll an emptied log', () => {
+        const container = { scrollHeight: 175, scrollTop: 0 };
+        vi.stubGlobal('requestAnimationFrame', undefined);
+        initLogger({ element, container });
+        log('entry');
+        expect(container.scrollTop).toBe(175);
+        const frames = [];
+        vi.stubGlobal('requestAnimationFrame', fn => frames.push(fn));
+        log('pending');
+        clearLog();
+        container.scrollHeight = 0;
+        frames.shift()();
+        expect(container.scrollTop).toBe(175);
+    });
 });

@@ -2,6 +2,7 @@
 
 import { NordicHandler } from './nordic-handler.js';
 import { withFetchTimeout } from '../core/async-utils.js';
+import { validateTargetDef } from './target-validator.mjs';
 
 async function fetchTargetJson(url, label, timeoutMs) {
     return withFetchTimeout(async signal => {
@@ -9,6 +10,13 @@ async function fetchTargetJson(url, label, timeoutMs) {
         if (!response.ok) throw new Error(`Failed to load ${label}: ${response.status}`);
         return response.json();
     }, timeoutMs);
+}
+
+async function fetchTargetDef(url, id, timeoutMs) {
+    const def = await fetchTargetJson(url, `target ${id}`, timeoutMs);
+    const errors = validateTargetDef(def, id);
+    if (errors.length) throw new Error(`Invalid target ${id}: ${errors.join('; ')}`);
+    return def;
 }
 
 // Registry of platform handlers. Add new platforms here.
@@ -83,15 +91,15 @@ export class TargetManager {
         const failedIds = [];
         const entries = await Promise.all(ids.map(async (id) => {
             try {
-                const def = await fetchTargetJson(`${basePath}/${id}.json`, `target ${id}`, timeoutMs);
+                const def = await fetchTargetDef(`${basePath}/${id}.json`, id, timeoutMs);
                 // Cache the full definition so loadTarget(id) is a no-op fetch.
                 this._targetDefCache.set(id, def);
                 return {
                     id,
-                    name: typeof def.name === 'string' ? def.name : id,
+                    name: def.name,
                     platform: def.platform,
-                    description: typeof def.description === 'string' ? def.description : '',
-                    capabilities: Array.isArray(def.capabilities) ? def.capabilities : []
+                    description: def.description,
+                    capabilities: def.capabilities
                 };
             } catch (err) {
                 console.warn(
@@ -115,19 +123,20 @@ export class TargetManager {
      *
      * @param {string} targetId - Target ID (e.g., 'nordic/nrf54/nrf54l15')
      * @param {string} basePath - Base path to the targets directory
+     * @param {number} [timeoutMs]
+     * @param {function} [isCurrent] - Whether the request can still select this target
      * @returns {Promise<object>} The target configuration object
      * @throws {Error} If loading fails
      */
-    async loadTarget(targetId, basePath = 'targets', timeoutMs) {
-        const cached = this._targetDefCache.get(targetId);
-        if (cached) {
-            this.currentTarget = cached;
-            return this.currentTarget;
+    async loadTarget(targetId, basePath = 'targets', timeoutMs, isCurrent = () => true) {
+        const def = this._targetDefCache.get(targetId) ??
+            await fetchTargetDef(`${basePath}/${targetId}.json`, targetId, timeoutMs);
+        if (isCurrent()) {
+            this._targetDefCache.set(targetId, def);
+            this.currentTarget = def;
+            this.currentHandler = null;
         }
-        const def = await fetchTargetJson(`${basePath}/${targetId}.json`, `target ${targetId}`, timeoutMs);
-        this._targetDefCache.set(targetId, def);
-        this.currentTarget = def;
-        return this.currentTarget;
+        return def;
     }
 
     /**

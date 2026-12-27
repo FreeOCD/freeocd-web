@@ -24,9 +24,12 @@
         </div>
     </div>
 
-    <div class="container main-content" id="mainContent" inert>
-        <h1 id="appTitle" tabindex="-1">FreeOCD WebDebugger</h1>
-        <p class="subtitle">A browser-based open-source debugger for ARM microcontrollers using WebUSB and CMSIS-DAP.</p>
+    <div class="container">
+        <header id="appHeader" inert>
+            <h1 id="appTitle" tabindex="-1">FreeOCD WebDebugger</h1>
+            <p class="subtitle">A browser-based open-source debugger for ARM microcontrollers using WebUSB and CMSIS-DAP.</p>
+        </header>
+        <main class="main-content" id="mainContent" inert>
 
         <!-- Configuration Section -->
         <div class="section">
@@ -252,6 +255,7 @@
                 <div id="log" role="log" aria-live="off"></div>
             </div>
         </div>
+        </main>
     </div>
 
     <!-- Status Bar -->
