@@ -41,6 +41,7 @@ const MAX_HEX_FILE_SIZE = 64 * 1024 * 1024;
 let parsedFirmware = null;
 let firmwareCompatibilityError = null;
 let fileSelectionGeneration = 0;
+let targetSelectionGeneration = 0;
 let baseDeviceStatus = 'No device connected';
 let probeFiltersAvailable = false;
 
@@ -51,6 +52,7 @@ let probeFiltersAvailable = false;
 const dom = {
     disclaimerModal: document.getElementById('disclaimerModal'),
     mainContent: document.getElementById('mainContent'),
+    appHeader: document.getElementById('appHeader'),
     appTitle: document.getElementById('appTitle'),
     appFooter: document.getElementById('appFooter'),
     btnAgree: document.getElementById('btnAgree'),
@@ -210,7 +212,8 @@ function updateRttButton(currentLock) {
     dom.rttSection.classList.toggle('hidden', !isConnected && !targetManager.hasCapability('rtt'));
     dom.rttConnectBtn.textContent = canCancel ? 'Cancel RTT Connection' : isConnected ? '⏹️ Disconnect RTT' : '▶️ Connect RTT';
     dom.rttConnectBtn.disabled = !WebUSBTransport.isSupported() || (rttController.isTransitioning() && !canCancel)
-        || (!isConnected && !canCancel && !canSelectProbe())
+        || (!isConnected && !canCancel && (!canSelectProbe() || !targetManager.hasCapability('rtt')
+            || targetManager.currentTarget?.id !== dom.targetSelect.value))
         || currentLock === 'FLASH' || currentLock === 'RECOVER';
 }
 
@@ -324,6 +327,7 @@ function revalidateFirmware() {
 function hideDisclaimer() {
     dom.disclaimerModal.classList.add('hidden');
     dom.mainContent.inert = false;
+    dom.appHeader.inert = false;
     dom.appFooter.inert = false;
 }
 
@@ -373,20 +377,22 @@ function onDisclaimerKeyDown(event) {
 }
 
 async function onTargetChange() {
+    const generation = ++targetSelectionGeneration;
     const targetId = dom.targetSelect.value;
-    dom.btnFlash.disabled = true;
+    const isCurrent = () => generation === targetSelectionGeneration && targetId === dom.targetSelect.value;
+    targetManager.clearCurrentTarget();
+    setButtonsEnabled(false);
+    applyCapabilityGates();
     if (!targetId) {
-        targetManager.clearCurrentTarget();
         revalidateFirmware();
-        setButtonsEnabled(false);
-        applyCapabilityGates();
         renderStepPreview(['Select a target to see steps']);
         return;
     }
 
     try {
-        await targetManager.loadTarget(targetId);
-        log(`Target loaded: ${targetManager.currentTarget.name}`, 'info');
+        const target = await targetManager.loadTarget(targetId, undefined, undefined, isCurrent);
+        if (!isCurrent()) return;
+        log(`Target loaded: ${target.name}`, 'info');
         // Persist the selection only after a successful load so we never stash
         // a broken ID that would silently fail to restore on next reload.
         storage.set('freeocd_last_target', targetId);
@@ -397,6 +403,7 @@ async function onTargetChange() {
         // is in progress; setButtonsEnabled() evaluates per-button prerequisites.
         setButtonsEnabled(true);
     } catch (error) {
+        if (!isCurrent()) return;
         log(`Failed to load target: ${error.message}`, 'error');
         // Drop any stale target state so the capability gates, the platform
         // handler, and the step preview do not keep reflecting the previously
@@ -557,8 +564,12 @@ async function init() {
         if (event.dataTransfer.types.includes('Files')) event.preventDefault();
     });
     fileDropArea.addEventListener('drop', onFirmwareDrop);
-    dom.btnFlash.addEventListener('click', flashController.runFlash);
-    dom.btnRecover.addEventListener('click', flashController.runRecover);
+    dom.btnFlash.addEventListener('click', () => {
+        if (!dom.btnFlash.disabled) return flashController.runFlash();
+    });
+    dom.btnRecover.addEventListener('click', () => {
+        if (!dom.btnRecover.disabled) return flashController.runRecover();
+    });
 
     // Utility button events
     dom.btnSoftReset.addEventListener('click', rttController.performSoftReset);
@@ -599,7 +610,7 @@ async function init() {
         try {
             if (stateManager.getState().isRttConnected || rttController.canCancelConnect()) {
                 await rttController.disconnectRtt();
-            } else {
+            } else if (!dom.rttConnectBtn.disabled) {
                 await rttController.connectRtt();
             }
         } catch (error) {

@@ -20,18 +20,22 @@ const HEX_BODY_PATTERN = /^[0-9A-Fa-f]+$/;
  *   exceeds MAX_IMAGE_SPAN, no data is found, or EOF is missing
  */
 export function parseIntelHex(hexString) {
-    const lines = hexString.split(/\r?\n/);
+    const lines = hexString.replace(/^\uFEFF/, '').split(/\r?\n/);
     const segments = [];
     let extendedAddress = 0;
+    let segmentMode = false;
     let minAddress = Infinity;
     let maxAddress = 0;
     let foundEof = false;
 
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-        const line = lines[lineIndex].trim();
-        if (!line.startsWith(':')) continue;
-
         const lineNumber = lineIndex + 1;
+        const raw = lines[lineIndex];
+        const line = raw.trim();
+        if (!line && !raw.includes('\uFEFF')) continue;
+        if (!line.startsWith(':') || raw.includes('\uFEFF')) {
+            throw new Error(`Invalid HEX record at line ${lineNumber}: expected ":"`);
+        }
         const body = line.slice(1);
 
         if (body.length % 2 !== 0 || !HEX_BODY_PATTERN.test(body)) {
@@ -78,13 +82,19 @@ export function parseIntelHex(hexString) {
         switch (recordType) {
             case 0x00: { // Data record
                 if (byteCount > 0) {
-                    const fullAddress = extendedAddress + address;
-                    if (fullAddress + byteCount > 0x100000000) {
-                        throw new Error(`Data exceeds the 32-bit address range at line ${lineNumber}`);
+                    for (let i = 0; i < byteCount;) {
+                        const offset = segmentMode ? (address + i) & 0xFFFF : address + i;
+                        const start = extendedAddress + offset;
+                        const end = segmentMode ? Math.min(byteCount, i + 0x10000 - offset) : byteCount;
+                        const data = recordData.subarray(i, end);
+                        if (start + data.length > 0x100000000) {
+                            throw new Error(`Data exceeds the 32-bit address range at line ${lineNumber}`);
+                        }
+                        segments.push({ address: start, data, lineNumber });
+                        minAddress = Math.min(minAddress, start);
+                        maxAddress = Math.max(maxAddress, start + data.length);
+                        i = end;
                     }
-                    segments.push({ address: fullAddress, data: recordData, lineNumber });
-                    minAddress = Math.min(minAddress, fullAddress);
-                    maxAddress = Math.max(maxAddress, fullAddress + byteCount);
                 }
                 break;
             }
@@ -100,6 +110,7 @@ export function parseIntelHex(hexString) {
                     throw new Error(`Invalid extended segment address record at line ${lineNumber}`);
                 }
                 extendedAddress = ((recordData[0] << 8) | recordData[1]) << 4;
+                segmentMode = true;
                 break;
 
             case 0x04: // Extended linear address
@@ -107,6 +118,7 @@ export function parseIntelHex(hexString) {
                     throw new Error(`Invalid extended linear address record at line ${lineNumber}`);
                 }
                 extendedAddress = (((recordData[0] << 8) | recordData[1]) << 16) >>> 0;
+                segmentMode = false;
                 break;
 
             case 0x03: // Start segment address

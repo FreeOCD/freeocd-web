@@ -35,9 +35,28 @@ describe('parseIntelHex', () => {
         expect(segment.startAddress).toBe(0x00010002);
     });
 
-    it('ignores start address records and non-record lines', () => {
-        const hex = ['# comment', hexRecord(5, 0, [0, 0, 0x01, 0x00]), hexRecord(0, 0, [9]), EOF_RECORD].join('\n');
+    it('ignores start address records and accepts leading BOM and blank lines', () => {
+        const hex = ['\uFEFF', '  ', hexRecord(5, 0, [0, 0, 0x01, 0x00]), hexRecord(0, 0, [9]), EOF_RECORD].join('\n');
         expect([...parseIntelHex(hex).data]).toEqual([9]);
+    });
+
+    it.each(['# comment', 'garbage', '\uFEFF' + EOF_RECORD])('rejects malformed non-empty lines (%j)', line => {
+        expect(() => parseIntelHex([hexRecord(0, 0, [9]), line, EOF_RECORD].join('\n')))
+            .toThrow('Invalid HEX record at line 2');
+    });
+
+    it('wraps Type 02 data within the segment but not Type 04 data', () => {
+        const segmented = hexRecord(2, 0, [0, 1]);
+        const crossing = hexRecord(0, 0xFFFF, [1, 2]);
+        const result = parseIntelHex([segmented, crossing, hexRecord(0, 0, [2]), EOF_RECORD].join('\n'));
+        expect(result.startAddress).toBe(0x10);
+        expect(result.size).toBe(0x10000);
+        expect([...result.data.slice(0, 2), result.data.at(-1)]).toEqual([2, 0xFF, 1]);
+        expect(() => parseIntelHex([segmented, crossing, hexRecord(0, 0, [3]), EOF_RECORD].join('\n')))
+            .toThrow('Conflicting HEX data at line 3, address 0x10');
+        const linear = parseIntelHex([segmented, hexRecord(4, 0, [0, 1]), crossing, EOF_RECORD].join('\n'));
+        expect(linear.startAddress).toBe(0x1FFFF);
+        expect([...linear.data]).toEqual([1, 2]);
     });
 
     it('keeps extended linear addresses unsigned through the last 32-bit address', () => {

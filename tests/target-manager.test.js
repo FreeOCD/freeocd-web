@@ -4,6 +4,8 @@ import { TargetManager } from '../public/js/platform/target-manager.js';
 import { publicFetch } from './helpers.js';
 
 const index = JSON.parse(await readFile(new URL('../public/targets/index.json', import.meta.url), 'utf8'));
+const id = index.targets[0];
+const definition = JSON.parse(await readFile(new URL(`../public/targets/${id}.json`, import.meta.url), 'utf8'));
 
 beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn(publicFetch));
@@ -84,10 +86,29 @@ describe('TargetManager error handling', () => {
         const manager = new TargetManager();
         expect(() => manager.createHandler(() => {})).toThrow(/No target loaded/);
         expect(manager.getCapabilities()).toEqual(['flash']);
-        fetch.mockImplementation(async () => Response.json({ id: 'x', platform: 'unknown' }));
-        await manager.loadTarget('x');
-        expect(() => manager.createHandler(() => {})).toThrow(/No handler registered for platform: unknown/);
+        fetch.mockImplementation(async () => Response.json({ ...definition, platform: 'unknown' }));
+        await expect(manager.loadTarget(id)).rejects.toThrow(/platform.*supported/);
+        expect(() => manager.createHandler(() => {})).toThrow(/No target loaded/);
         fetch.mockImplementation(async () => new Response('', { status: 404 }));
         await expect(manager.loadTarget('y')).rejects.toThrow(/Failed to load target y: 404/);
+    });
+
+    it.each([
+        [{ capabilities: 'rtt' }, 'capabilities'],
+        [{ capabilities: [] }, 'capabilities'],
+        [{ flash: { address: 0, size: 2 ** 32 } }, 'flash.size'],
+        [{ flashController: { type: 'unknown' } }, 'Unsupported flash controller type'],
+        [{ flashController: { ...definition.flashController, base: 'garbage' } }, 'flashController.base'],
+        [{ flashController: { type: 'nvmc', base: '0xFFFFFC00' } }, 'registers.config.offset'],
+        [{ flashController: { ...definition.flashController, registers: {} } }, 'registers.ready.offset']
+    ])('does not list, cache, or select an invalid definition (%j)', async (patch, error) => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        fetch.mockImplementation(async url => (url.endsWith('index.json') ? Response.json(index)
+            : Response.json({ ...definition, ...patch })));
+        const manager = new TargetManager();
+        expect(await manager.loadTargetIndex()).toEqual({ targets: [], failedIds: [id] });
+        await expect(manager.loadTarget(id)).rejects.toThrow(error);
+        expect(manager.currentTarget).toBe(null);
+        expect(fetch.mock.calls.filter(([url]) => url.endsWith(`/${id}.json`))).toHaveLength(2);
     });
 });

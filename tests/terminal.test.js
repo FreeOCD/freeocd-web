@@ -6,6 +6,9 @@ function setup(options) {
     vi.stubGlobal('document', { createElement: () => ({}) });
     terminal.outputElement = {
         children: [],
+        scrollTop: 0,
+        clientHeight: 100,
+        get scrollHeight() { return Math.max(100, this.children.length * 100); },
         get textContent() { return this.children.map(node => node.textContent).join(''); },
         get firstChild() { return this.children[0]; },
         appendChild(node) { this.children.push(node); },
@@ -19,6 +22,20 @@ function setup(options) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('terminal retention', () => {
+    it('follows new output near the bottom but does not jump while reading older output', () => {
+        const terminal = setup({ maxOutputLines: 3 });
+        const output = terminal.outputElement;
+        terminal.write('first');
+        terminal.write('second');
+        output.scrollTop = 0;
+        terminal.write('third');
+        expect(output.scrollTop).toBe(0);
+        output.scrollTop = 168;
+        terminal.write('fourth');
+        expect(output.scrollTop).toBe(output.scrollHeight);
+        expect(output.textContent).toBe('secondthirdfourth');
+    });
+
     it('preserves split output lines and original newlines in the saved log', () => {
         const onSave = vi.fn();
         const terminal = setup({ onSave });

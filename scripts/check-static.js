@@ -11,7 +11,8 @@
 const fs = require("fs");
 const path = require("path");
 
-const publicDir = path.join(__dirname, "..", "public");
+const publicDirArg = process.argv.indexOf("--public-dir");
+const publicDir = publicDirArg === -1 ? path.join(__dirname, "..", "public") : process.argv[publicDirArg + 1];
 const withLib = process.argv.includes("--with-lib");
 const errors = [];
 

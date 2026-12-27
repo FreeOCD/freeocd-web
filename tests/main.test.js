@@ -55,6 +55,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
     vi.resetModules();
     vi.clearAllMocks();
+    vi.restoreAllMocks();
 });
 
 describe('Application startup and firmware selection', () => {
@@ -125,6 +126,87 @@ describe('Application startup and firmware selection', () => {
         expect(html.indexOf('id="unknownProbeWarning"')).toBeLessThan(html.indexOf('id="flasherSection"'));
         const css = readFileSync(new URL('../public/css/style.css', import.meta.url), 'utf8');
         expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{[^}]*animation: none[^}]*transition: none/);
+    });
+
+    it('exposes the page landmarks after disclaimer consent', async () => {
+        const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+        expect(html).toMatch(/<header id="appHeader" inert>/);
+        expect(html).toMatch(/<main class="main-content" id="mainContent" inert>/);
+        expect(html).toMatch(/<footer id="appFooter" inert>/);
+        const get = await start();
+        const focus = vi.spyOn(get('appTitle'), 'focus');
+        get('btnAgree').dispatchEvent(new Event('click'));
+        for (const id of ['appHeader', 'mainContent', 'appFooter']) expect(get(id).inert).toBe(false);
+        expect(focus).toHaveBeenCalledOnce();
+        await vi.waitFor(() => expect(get('targetSelect').disabled).toBe(false));
+    });
+
+    it.each(['resolves', 'rejects'])('keeps a newer selection when the older request %s late', async outcome => {
+        const a = 'nordic/mock/a';
+        const b = 'nordic/mock/b';
+        const base = JSON.parse(readFileSync(new URL('../public/targets/nordic/nrf54/nrf54l15.json', import.meta.url), 'utf8'));
+        const targetA = { ...base, id: a, name: 'A', capabilities: ['recover'] };
+        const targetB = { ...base, id: b, name: 'B', capabilities: ['rtt'] };
+        const held = Promise.withResolvers();
+        let secondRequest = false;
+        const stored = new Map();
+        const { TargetManager } = await import('../public/js/platform/target-manager.js');
+        const load = TargetManager.prototype.loadTarget;
+        const selection = vi.spyOn(TargetManager.prototype, 'loadTarget').mockImplementation(function (...args) {
+            this._targetDefCache.delete(args[0]);
+            return load.apply(this, args);
+        });
+        const get = await start(async url => {
+            if (url.endsWith('/index.json')) return Response.json({ targets: [a, b] });
+            if (url.endsWith('/a.json')) return secondRequest ? held.promise : Response.json(targetA);
+            if (url.endsWith('/b.json')) return Response.json(targetB);
+            return publicFetch(url);
+        }, stored);
+        await vi.waitFor(() => expect(get('targetSelect').disabled).toBe(false));
+        const select = id => {
+            get('targetSelect').value = id;
+            get('targetSelect').dispatchEvent(new Event('change'));
+        };
+        secondRequest = true;
+        select(a);
+        expect(get('rttConnectBtn').disabled).toBe(true);
+        select(b);
+        await vi.waitFor(() => expect(stored.get('freeocd_last_target')).toBe(b));
+        const requestA = selection.mock.results[0].value;
+        if (outcome === 'rejects') {
+            held.resolve(new Response('', { status: 404 }));
+            await expect(requestA).rejects.toThrow(/404/);
+        } else {
+            held.resolve(Response.json(targetA));
+            await expect(requestA).resolves.toEqual(targetA);
+        }
+        expect(selection.mock.contexts[0].currentTarget).toEqual(targetB);
+        expect(get('targetSelect').value).toBe(b);
+        expect(stored.get('freeocd_last_target')).toBe(b);
+        expect(get('btnRecover').disabled).toBe(true);
+        expect(get('rttConnectBtn').disabled).toBe(false);
+        expect(log).not.toHaveBeenCalledWith(expect.stringMatching(/Target loaded: A|Failed to load target:/), expect.anything());
+    });
+
+    it('does not open a chooser for a target with a malformed flash controller', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const id = 'nordic/nrf54/nrf54l15';
+        const get = await start(async url => {
+            const response = await publicFetch(url);
+            if (!url.endsWith(`/${id}.json`)) return response;
+            const def = await response.json();
+            return Response.json({ ...def, flashController: { ...def.flashController, base: 'garbage' } });
+        });
+        await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('Skipped 1 target'), 'warning'));
+        navigator.usb.requestDevice = vi.fn();
+        get('targetSelect').value = id;
+        get('targetSelect').dispatchEvent(new Event('change'));
+        await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('flashController.base'), 'error'));
+        for (const id of ['btnFlash', 'btnRecover', 'rttConnectBtn']) {
+            expect(get(id).disabled).toBe(true);
+            get(id).dispatchEvent(new Event('click'));
+        }
+        expect(navigator.usb.requestDevice).not.toHaveBeenCalled();
     });
 
     it('loads a single dropped HEX, but leaves it unchanged for empty or multiple-file drops', async () => {

@@ -6,6 +6,7 @@
  * Provides input/output interface without external dependencies
  */
 const MAX_TOTAL_CHARS = 200000;
+const AUTO_SCROLL_THRESHOLD = 32;
 
 export class Terminal {
     /**
@@ -103,6 +104,8 @@ export class Terminal {
     }
 
     flushOutput() {
+        const output = this.outputElement;
+        const follow = output.scrollHeight - output.scrollTop - output.clientHeight <= AUTO_SCROLL_THRESHOLD;
         const lines = [];
         let renderedCount = 0;
         for (const entry of this.output) {
@@ -116,11 +119,11 @@ export class Terminal {
             lines.push(line);
             entry.rendered = true;
         }
-        while (this.outputElement.children.length > renderedCount) {
-            this.outputElement.removeChild(this.outputElement.firstChild);
+        while (output.children.length > renderedCount) {
+            output.removeChild(output.firstChild);
         }
-        this.outputElement.append(...lines);
-        this.outputElement.scrollTop = this.outputElement.scrollHeight;
+        output.append(...lines);
+        if (follow) output.scrollTop = output.scrollHeight;
     }
 
     clear() {

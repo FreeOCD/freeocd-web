@@ -10,6 +10,7 @@ let logEl = null;
 let containerEl = null;
 let shouldAutoScroll = () => true;
 let totalChars = 0;
+let pendingScroll = null;
 
 /**
  * Initialize the logger with its DOM elements
@@ -22,9 +23,20 @@ export function initLogger({ element, container, autoScroll }) {
     logEl = element;
     containerEl = container;
     totalChars = element?.textContent.length ?? 0;
-    if (autoScroll) {
-        shouldAutoScroll = autoScroll;
-    }
+    shouldAutoScroll = autoScroll ?? (() => true);
+    pendingScroll = null;
+}
+
+function scheduleScroll() {
+    if (!containerEl || !shouldAutoScroll() || pendingScroll) return;
+    const scroll = () => {
+        if (pendingScroll !== scroll) return;
+        pendingScroll = null;
+        if (totalChars && shouldAutoScroll()) containerEl.scrollTop = containerEl.scrollHeight;
+    };
+    pendingScroll = scroll;
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(scroll);
+    else scroll();
 }
 
 /**
@@ -50,9 +62,7 @@ export function log(message, type = 'info') {
         logEl.removeChild(oldest);
     }
 
-    if (containerEl && shouldAutoScroll()) {
-        containerEl.scrollTop = containerEl.scrollHeight;
-    }
+    scheduleScroll();
 }
 
 /** Clear all log lines */

@@ -6,6 +6,7 @@
 // (BSD 3-Clause License, Copyright (c) 2026, Y.Yamashiro)
 
 import { PlatformHandler } from './platform-handler.js';
+import { NVMC_OFFSETS, validateFlashController } from './target-validator.mjs';
 import {
     readAPReg,
     writeAPReg,
@@ -480,16 +481,14 @@ export class NordicHandler extends PlatformHandler {
     // Internal: initialize flash controller (RRAMC or NVMC)
     // =========================================================================
     _getFlashControllerType() {
-        const type = this.flashCtrl?.type;
-        if (type !== 'rramc' && type !== 'nvmc') {
-            throw new Error(`Unsupported flash controller type: ${type ?? '(missing)'}`);
-        }
-        return type;
+        const errors = validateFlashController(this.flashCtrl);
+        if (errors.length) throw new Error(errors.join('; '));
+        return this.flashCtrl.type;
     }
 
     async _initFlashController(dap, transport) {
         const type = this._getFlashControllerType();
-        const base = parseInt(this.flashCtrl.base, 16);
+        const base = Number(this.flashCtrl.base);
 
         if (type === 'rramc') {
             await this._initRRAMC(dap, transport, base);
@@ -499,9 +498,9 @@ export class NordicHandler extends PlatformHandler {
     }
 
     async _initRRAMC(dap, transport, base) {
-        const configOffset = parseInt(this.flashCtrl.registers.config.offset, 16);
-        const configValue = parseInt(this.flashCtrl.registers.config.enableValue, 16);
-        const readyOffset = parseInt(this.flashCtrl.registers.ready.offset, 16);
+        const configOffset = Number(this.flashCtrl.registers.config.offset);
+        const configValue = Number(this.flashCtrl.registers.config.enableValue);
+        const readyOffset = Number(this.flashCtrl.registers.ready.offset);
         const configAddr = base + configOffset;
         const readyAddr = base + readyOffset;
 
@@ -555,8 +554,8 @@ export class NordicHandler extends PlatformHandler {
     async _initNVMC(dap, transport, base) {
         // NVMC initialization for nRF52 series
         // CONFIG register at offset 0x504: 1 = Write Enable, 2 = Erase Enable
-        const NVMC_CONFIG = base + 0x504;
-        const NVMC_READY = base + 0x400;
+        const NVMC_CONFIG = base + NVMC_OFFSETS.config;
+        const NVMC_READY = base + NVMC_OFFSETS.ready;
         const NVMC_CONFIG_WEN = 1;
 
         this.log('Configuring NVMC for flash programming...', 'info');
