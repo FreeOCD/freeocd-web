@@ -8,6 +8,7 @@ import { Terminal } from '../core/terminal.js';
 import { sleep, withTimeout } from '../core/async-utils.js';
 import {
     DAP_CONNECT_TIMEOUT_MS,
+    DAP_DISCONNECT_TIMEOUT_MS,
     RTT_RESET_SETTLE_MS,
     RESET_SETTLE_MS
 } from '../core/constants.js';
@@ -81,16 +82,19 @@ export function createRttController(ctx) {
 
     async function sendToRtt(data) {
         if (!rttHandler || !stateManager.getState().isRttConnected) {
-            return;
+            return false;
         }
         try {
             const bytes = new TextEncoder().encode(data);
             const result = await rttHandler.write(0, bytes);
             if (result < 0) {
                 log('RTT buffer full, data not sent', 'warning');
+                return false;
             }
+            return true;
         } catch (error) {
             log(`RTT send error: ${error.message}`, 'error');
+            return false;
         }
     }
 
@@ -107,7 +111,7 @@ export function createRttController(ctx) {
         }
 
         const pendingSession = new ConnectionSession();
-        const attempt = { lease, pendingSession, finalizing: null };
+        const attempt = { lease, pendingSession, finalizing: null, resumeTarget: null };
         connection = attempt;
 
         try {
@@ -144,28 +148,21 @@ export function createRttController(ctx) {
                 scanRange: scanRange
             });
 
-            await processor.halt();
-            let initialized = false;
-            try {
-                if (attempt.finalizing) return;
-                const numBufs = await handler.init();
-                if (attempt.finalizing) return;
-                if (numBufs < 0) {
-                    throw new Error('RTT control block not found');
-                }
-                initialized = true;
-                log(`RTT initialized: ${numBufs} buffers found`, 'success');
-            } finally {
-                if (!initialized && !attempt.finalizing) {
-                    try {
-                        await processor.resume();
-                    } catch (error) {
-                        log(`RTT resume during cleanup failed: ${error.message}`, 'warning');
-                    }
-                }
+            const halting = withTimeout(processor.halt(), DAP_CONNECT_TIMEOUT_MS, 'RTT halt');
+            let resuming;
+            attempt.resumeTarget = () => resuming ??= halting.then(() =>
+                withTimeout(processor.resume(), DAP_DISCONNECT_TIMEOUT_MS, 'RTT resume'));
+            await halting;
+            if (attempt.finalizing) return;
+            const numBufs = await handler.init();
+            if (attempt.finalizing) return;
+            if (numBufs < 0) {
+                throw new Error('RTT control block not found');
             }
+            log(`RTT initialized: ${numBufs} buffers found`, 'success');
 
-            await processor.resume();
+            await attempt.resumeTarget();
+            attempt.resumeTarget = null;
             if (attempt.finalizing) return;
 
             session = pendingSession;
@@ -201,7 +198,7 @@ export function createRttController(ctx) {
     }
 
     async function disconnectRtt() {
-        if (!connection || !session) return;
+        if (!connection) return;
         await finalizeRtt(connection, 'RTT Disconnected');
     }
 
@@ -223,6 +220,13 @@ export function createRttController(ctx) {
             stateManager.setDeviceConnected(false);
 
             try {
+                if (attempt.resumeTarget) {
+                    try {
+                        await attempt.resumeTarget();
+                    } catch (error) {
+                        log(`RTT resume during cleanup failed: ${error.message}`, 'warning');
+                    }
+                }
                 await disposingSession.dispose();
             } finally {
                 operationLock.release('RTT', attempt.lease);

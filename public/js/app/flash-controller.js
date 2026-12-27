@@ -35,10 +35,21 @@ export const RECOVER_STEPS = ['🔌 Connect', '🗑️ Mass Erase', '🔄 Reset'
  *   - getParsedFirmware {function}
  *   - updateStatus {function}
  *   - setButtonsEnabled {function}
- * @returns {object} Controller API: { runFlash, runRecover }
+ * @returns {object} Flash/Recover controller
  */
 export function createFlashController(ctx) {
     const { targetManager, stateManager } = ctx;
+    let activeOperation;
+
+    function handleUsbDisconnect(usbDevice) {
+        if (activeOperation?.session.ownsDevice(usbDevice)) {
+            cancelActiveOperation('USB device disconnected');
+        }
+    }
+
+    function cancelActiveOperation(reason) {
+        activeOperation?.controller.abort(new Error(reason));
+    }
 
     /**
      * Shared runner for Flash and Recover.
@@ -52,7 +63,7 @@ export function createFlashController(ctx) {
      * @param {object} [config.firmware] - Parsed firmware to validate before connecting
      * @param {function} [config.middle] - Optional async callback executed
      *   between mass erase and reset. Receives ({ handler, dap, session,
-     *   stepper }) and must return the DAP instance to use for the remaining
+     *   stepper, untilDisconnected }) and must return the DAP instance to use for the remaining
      *   steps (it may create a fresh one).
      */
     async function runOperation({ type, title, steps, firmware, middle }) {
@@ -77,16 +88,38 @@ export function createFlashController(ctx) {
 
         initStepProgress(steps);
 
-        const session = new ConnectionSession();
+        const controller = new AbortController();
+        const { signal } = controller;
+        const session = new ConnectionSession(signal);
+        activeOperation = { controller, session };
+        const untilDisconnected = async (run) => {
+            signal.throwIfAborted();
+            let onAbort;
+            const disconnected = new Promise((_, reject) => {
+                onAbort = () => reject(signal.reason);
+                signal.addEventListener('abort', onAbort, { once: true });
+            });
+            try {
+                const result = await Promise.race([disconnected, Promise.resolve().then(() => {
+                    signal.throwIfAborted();
+                    return run();
+                })]);
+                signal.throwIfAborted();
+                return result;
+            } finally {
+                signal.removeEventListener('abort', onAbort);
+            }
+        };
         let dap;
         let stepIdx = 0;
 
         // Small helper so step bookkeeping cannot drift between operations
         const stepper = {
-            get index() { return stepIdx; },
             begin() { activateStep(stepIdx); },
             done() { completeStep(stepIdx); stepIdx++; },
-            progress(p, text) { updateStepProgress(stepIdx, p, text); }
+            progress(p, text) {
+                if (!signal.aborted) updateStepProgress(stepIdx, p, text);
+            }
         };
 
         try {
@@ -94,40 +127,43 @@ export function createFlashController(ctx) {
             stepper.begin();
             log(`=== ${title} Operation ===`, 'info');
 
-            const handler = targetManager.createHandler(log);
+            const handler = targetManager.createHandler((...args) => {
+                if (!signal.aborted) log(...args);
+            });
             if (firmware) {
                 handler.validateFirmware(firmware.data, firmware.startAddress);
             }
 
             ctx.updateStatus('Selecting device...', false, true, 'Connecting');
-            await session.open(targetManager.getUsbFilters(), ctx.getSelectDeviceOptions());
+            await untilDisconnected(() => session.open(targetManager.getUsbFilters(), ctx.getSelectDeviceOptions()));
 
             const deviceName = session.getDeviceName();
             log(`Device selected: ${deviceName}`, 'success');
             ctx.updateStatus(`Connected: ${deviceName}`, true, true, 'Mass Erasing');
 
             dap = session.track(new DAPjs.ADI(session.getTransport()));
-            await withTimeout(dap.connect(), DAP_CONNECT_TIMEOUT_MS, 'DAP connect');
+            await untilDisconnected(() => withTimeout(dap.connect(), DAP_CONNECT_TIMEOUT_MS, 'DAP connect'));
             log('DAP connected', 'success');
             stepper.done();
 
             // Step: Mass Erase
             stepper.begin();
-            dap = await handler.recover(dap, (p) => stepper.progress(p));
+            dap = await untilDisconnected(() => handler.recover(dap, (p) => stepper.progress(p)));
             stepper.done();
 
             // Middle steps (Flash / Verify)
             if (middle) {
-                dap = await middle({ handler, dap, session, stepper });
+                dap = await middle({ handler, dap, session, stepper, untilDisconnected });
             }
 
             // Step: Reset
             stepper.begin();
-            await handler.reset(dap);
+            await untilDisconnected(() => handler.reset(dap));
             stepper.done();
 
             log('Disconnecting...', 'info');
             await session.dispose();
+            signal.throwIfAborted();
             ctx.updateStatus('Operation completed (disconnected)', false, false);
             log(`=== ${title} Completed Successfully ===`, 'success');
 
@@ -138,6 +174,7 @@ export function createFlashController(ctx) {
         } finally {
             await session.dispose();
 
+            activeOperation = null;
             operationLock.release(type, lease);
             ctx.setButtonsEnabled(true);
 
@@ -166,28 +203,28 @@ export function createFlashController(ctx) {
             title: 'Flash',
             steps,
             firmware: parsedFirmware,
-            middle: async ({ handler, dap, session, stepper }) => {
+            middle: async ({ handler, dap, session, stepper, untilDisconnected }) => {
                 log(`Firmware: ${parsedFirmware.size} bytes at 0x${parsedFirmware.startAddress.toString(16)}`, 'info');
 
                 // Step: Flash
                 stepper.begin();
                 log('Creating fresh DAP connection for flashing...', 'info');
                 const transport = session.getTransport();
-                await dap.disconnect();
+                await untilDisconnected(() => dap.disconnect());
                 session.untrack(dap);
-                await sleep(DAP_RECONNECT_DELAY_MS);
-                const flashDap = session.track(await handler.createFreshDap(transport));
-                await sleep(DAP_RECONNECT_DELAY_MS);
+                await untilDisconnected(() => sleep(DAP_RECONNECT_DELAY_MS));
+                const flashDap = session.track(await untilDisconnected(() => handler.createFreshDap(transport)));
+                await untilDisconnected(() => sleep(DAP_RECONNECT_DELAY_MS));
 
-                await handler.flash(flashDap, parsedFirmware.data, parsedFirmware.startAddress,
-                    (p) => stepper.progress(p, `Flashing: ${Math.round(p)}%`));
+                await untilDisconnected(() => handler.flash(flashDap, parsedFirmware.data, parsedFirmware.startAddress,
+                    (p) => stepper.progress(p, `Flashing: ${Math.round(p)}%`)));
                 stepper.done();
 
                 // Step: Verify (optional)
                 if (verify) {
                     stepper.begin();
-                    const result = await handler.verify(flashDap, parsedFirmware.data, parsedFirmware.startAddress,
-                        (p) => stepper.progress(p, `Verifying: ${Math.round(p)}%`));
+                    const result = await untilDisconnected(() => handler.verify(flashDap, parsedFirmware.data, parsedFirmware.startAddress,
+                        (p) => stepper.progress(p, `Verifying: ${Math.round(p)}%`)));
                     if (!result.success) {
                         throw new Error(`Verification failed: ${result.mismatches} mismatches`);
                     }
@@ -207,5 +244,5 @@ export function createFlashController(ctx) {
         });
     }
 
-    return { runFlash, runRecover };
+    return { runFlash, runRecover, handleUsbDisconnect, cancelActiveOperation };
 }

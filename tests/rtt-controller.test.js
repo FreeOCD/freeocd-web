@@ -243,6 +243,35 @@ describe('RTT lifecycle', () => {
         await controller.disconnectRtt();
     });
 
+    it.each([false, true])('resumes before cancelling a halted scan (resume fails: %s)', async resumeFails => {
+        const scan = Promise.withResolvers();
+        const resume = Promise.withResolvers();
+        initRtt.mockReturnValueOnce(scan.promise);
+        const { controller, ctx, processor } = setup(vi.fn().mockResolvedValue(device));
+        processor.resume.mockReturnValueOnce(resume.promise);
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(initRtt).toHaveBeenCalledOnce();
+
+        const disconnecting = controller.disconnectRtt();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(processor.resume).toHaveBeenCalledOnce();
+        expect(processor.disconnect).not.toHaveBeenCalled();
+        expect(operationLock.isAnyLocked()).toBe(true);
+        if (resumeFails) resume.reject(new Error('Probe stopped responding'));
+        else resume.resolve();
+        await disconnecting;
+        expect(processor.resume).toHaveBeenCalledBefore(processor.disconnect);
+        expect(processor.disconnect).toHaveBeenCalledOnce();
+        expect(operationLock.isAnyLocked()).toBe(false);
+
+        scan.resolve(1);
+        await connecting;
+        expect(processor.resume).toHaveBeenCalledOnce();
+        expect(enable).not.toHaveBeenCalled();
+        expect(ctx.updateStatus).toHaveBeenLastCalledWith('RTT Disconnected', false, false);
+    });
+
     it('finalizes an owned unplug during connection without publishing the pending session', async () => {
         const { controller, ctx, processor } = setup(vi.fn().mockResolvedValue(device));
         const connecting = controller.connectRtt();

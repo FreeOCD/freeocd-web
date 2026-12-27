@@ -168,8 +168,8 @@ async function rawDapTransferWriteOnce(transport, operations) {
     await transport.write(packet);
     const response = await transport.read();
 
-    if (response.byteLength < 3) {
-        throw new Error(`DAP_TRANSFER response too short: ${response.byteLength} bytes`);
+    if (!response || response.byteLength < 3) {
+        throw new Error(`DAP_TRANSFER response too short: ${response?.byteLength ?? 0} bytes`);
     }
 
     const respCmd = response.getUint8(0);
@@ -180,12 +180,15 @@ async function rawDapTransferWriteOnce(transport, operations) {
         throw new Error(`Bad response command: expected 0x05, got 0x${respCmd.toString(16)}`);
     }
 
-    if (respCount !== operations.length) {
-        throw new Error(`Transfer count mismatch: expected ${operations.length}, got ${respCount}`);
+    if (respAck & ~0x07) {
+        throw new Error(`Transfer response error flags: 0x${respAck.toString(16)}`);
     }
 
     const ackValue = respAck & 0x07;
     if (ackValue === 0x02) {
+        if (respCount !== 0) {
+            throw new Error(`Transfer response WAIT after ${respCount} completed transfers`);
+        }
         throw new Error('Transfer response WAIT');
     }
     if (ackValue === 0x04) {
@@ -193,6 +196,10 @@ async function rawDapTransferWriteOnce(transport, operations) {
     }
     if (ackValue !== 0x01) {
         throw new Error(`Transfer response error: ACK=0x${respAck.toString(16)}`);
+    }
+
+    if (respCount !== operations.length) {
+        throw new Error(`Transfer count mismatch: expected ${operations.length}, got ${respCount}`);
     }
 
     return true;

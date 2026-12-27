@@ -22,8 +22,9 @@ export class Terminal {
         this.onSend = options.onSend || (() => {});
         this.onClear = options.onClear || (() => {});
         this.onSave = options.onSave || (() => {});
-        this.lineBuffer = '';
         this.output = [];
+        this.framePending = false;
+        this.sending = false;
         this.maxOutputLines = options.maxOutputLines || 1000;
         this.totalChars = 0;
     }
@@ -63,43 +64,74 @@ export class Terminal {
         });
     }
 
-    handleKeyDown(e) {
-        if (e.key === 'Enter') {
-            const line = this.inputElement.value;
-            if (line.length > 0) {
-                this.write(`> ${line}\n`, 'input');
-                this.onSend(line + '\n');
-                this.inputElement.value = '';
-            }
-        } else if (e.key === 'Backspace') {
-            // Allow default backspace behavior
+    async handleKeyDown(e) {
+        if (e.key !== 'Enter' || this.sending) return;
+        const line = this.inputElement.value;
+        if (!line) return;
+
+        this.sending = true;
+        try {
+            if (await this.onSend(line + '\n') === false) return;
+            this.write(`> ${line}\n`, 'input');
+            if (this.inputElement.value === line) this.inputElement.value = '';
+        } catch {
+            // Keep the input available for retry.
+        } finally {
+            this.sending = false;
         }
     }
 
     write(data, type = 'output') {
-        const line = document.createElement('span');
-        line.className = `terminal-line terminal-${type}`;
-        line.textContent = data.slice(-MAX_TOTAL_CHARS);
-        this.outputElement.appendChild(line);
-        this.totalChars += line.textContent.length;
+        const text = data.slice(-MAX_TOTAL_CHARS);
+        this.output.push({ text, type, rendered: false });
+        this.totalChars += text.length;
 
-        while (this.outputElement.children.length > this.maxOutputLines || this.totalChars > MAX_TOTAL_CHARS) {
-            const oldest = this.outputElement.firstChild;
-            this.totalChars -= oldest.textContent.length;
-            this.outputElement.removeChild(oldest);
+        while (this.output.length > this.maxOutputLines || this.totalChars > MAX_TOTAL_CHARS) {
+            this.totalChars -= this.output.shift().text.length;
         }
 
+        if (this.framePending) return;
+        if (typeof requestAnimationFrame === 'function') {
+            this.framePending = true;
+            requestAnimationFrame(() => {
+                this.framePending = false;
+                this.flushOutput();
+            });
+        } else {
+            this.flushOutput();
+        }
+    }
+
+    flushOutput() {
+        const lines = [];
+        let renderedCount = 0;
+        for (const entry of this.output) {
+            if (entry.rendered) {
+                renderedCount++;
+                continue;
+            }
+            const line = document.createElement('span');
+            line.className = `terminal-line terminal-${entry.type}`;
+            line.textContent = entry.text;
+            lines.push(line);
+            entry.rendered = true;
+        }
+        while (this.outputElement.children.length > renderedCount) {
+            this.outputElement.removeChild(this.outputElement.firstChild);
+        }
+        this.outputElement.append(...lines);
         this.outputElement.scrollTop = this.outputElement.scrollHeight;
     }
 
     clear() {
+        this.output = [];
         this.outputElement.replaceChildren();
         this.totalChars = 0;
         this.onClear();
     }
 
     getText() {
-        return this.outputElement.textContent;
+        return this.output.map(entry => entry.text).join('');
     }
 
     saveLog() {

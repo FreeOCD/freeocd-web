@@ -9,6 +9,7 @@ function setup(options) {
         get textContent() { return this.children.map(node => node.textContent).join(''); },
         get firstChild() { return this.children[0]; },
         appendChild(node) { this.children.push(node); },
+        append(...nodes) { nodes.forEach(node => this.appendChild(node)); },
         removeChild(node) { this.children.splice(this.children.indexOf(node), 1); },
         replaceChildren() { this.children = []; }
     };
@@ -56,5 +57,50 @@ describe('terminal retention', () => {
         expect(onClear).toHaveBeenCalledOnce();
         terminal.write('new');
         expect(terminal.outputElement.firstChild.textContent).toBe('new');
+    });
+
+    it('retains ordered pending text and renders just the retained entries on the frame', () => {
+        const frames = [];
+        vi.stubGlobal('requestAnimationFrame', callback => frames.push(callback));
+        const terminal = setup({ maxOutputLines: 2 });
+        terminal.write('old');
+        terminal.write('a'.repeat(200000));
+        terminal.write('hello ');
+        terminal.write('world\n');
+        expect(terminal.outputElement.children).toHaveLength(0);
+        expect(terminal.getText()).toBe('hello world\n');
+        expect(terminal.totalChars).toBe(12);
+        expect(frames).toHaveLength(1);
+        frames.shift()();
+        expect(terminal.outputElement.children).toHaveLength(2);
+        expect(terminal.outputElement.textContent).toBe('hello world\n');
+        terminal.write('next');
+        frames.shift()();
+        expect(terminal.outputElement.textContent).toBe('world\nnext');
+        terminal.write('queued');
+        terminal.clear();
+        frames.shift()();
+        expect(terminal.outputElement.children).toHaveLength(0);
+        expect(terminal.getText()).toBe('');
+    });
+
+    it.each([false, new Error('RTT write failed')])('does not clear or echo unsuccessful sends (%s)', async result => {
+        const onSend = vi.fn(async () => {
+            if (result instanceof Error) throw result;
+            return result;
+        }).mockResolvedValueOnce(true);
+        const terminal = setup({ onSend });
+        terminal.inputElement = { value: '' };
+        await terminal.handleKeyDown({ key: 'Enter' });
+        expect(onSend).not.toHaveBeenCalled();
+        terminal.inputElement.value = 'first';
+        await terminal.handleKeyDown({ key: 'Enter' });
+        expect(terminal.inputElement.value).toBe('');
+        expect(terminal.getText()).toBe('> first\n');
+        terminal.inputElement.value = 'retry me';
+        await terminal.handleKeyDown({ key: 'Enter' });
+        expect(onSend).toHaveBeenLastCalledWith('retry me\n');
+        expect(terminal.inputElement.value).toBe('retry me');
+        expect(terminal.getText()).toBe('> first\n');
     });
 });

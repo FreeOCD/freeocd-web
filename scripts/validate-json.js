@@ -16,7 +16,9 @@ const fs = require("fs");
 const path = require("path");
 
 const KNOWN_CAPABILITIES = new Set(["flash", "verify", "recover", "rtt"]);
+const KNOWN_PLATFORMS = new Set(["nordic"]);
 const REQUIRED_STRING_FIELDS = ["id", "name", "platform", "description"];
+const ADDRESS_SPACE_SIZE = 0x100000000;
 
 function findJsonFiles(dir) {
   const results = [];
@@ -40,13 +42,63 @@ function isTargetDef(file, targetDir) {
   return parts.length === 3 && parts.every((p) => p.length > 0);
 }
 
+function uint32(value) {
+  if (typeof value === "string" && /^0x[0-9a-f]{1,8}$/i.test(value)) {
+    value = Number(value);
+  }
+  return Number.isInteger(value) && value >= 0 && value < ADDRESS_SPACE_SIZE
+    ? value
+    : undefined;
+}
+
+function validateTargetIndex(index) {
+  if (!Array.isArray(index?.targets) || index.targets.length === 0) {
+    return ["`targets` must be a nonempty array"];
+  }
+  if (index.targets.some((id) => typeof id !== "string" || !/^[\w-]+\/[\w-]+\/[\w-]+$/.test(id))) {
+    return ["`targets` entries must use platform/family/mcu IDs"];
+  }
+  if (new Set(index.targets).size !== index.targets.length) {
+    return ["`targets` entries must be unique"];
+  }
+  return [];
+}
+
 // Returns an array of human-readable error strings; empty array = pass.
 function validateTargetDef(def, file, targetDir) {
+  if (!def || typeof def !== "object" || Array.isArray(def)) {
+    return ["target definition must be an object"];
+  }
   const errors = [];
 
   for (const field of REQUIRED_STRING_FIELDS) {
     if (typeof def[field] !== "string" || def[field].length === 0) {
       errors.push(`missing or non-string required field \`${field}\``);
+    }
+  }
+
+  if (!KNOWN_PLATFORMS.has(def.platform)) {
+    errors.push("`platform` must identify a supported platform");
+  }
+
+  const flashAddress = uint32(def.flash?.address);
+  const flashSize = uint32(def.flash?.size);
+  if (flashAddress === undefined) errors.push("`flash.address` must be an unsigned 32-bit address");
+  if (!flashSize) errors.push("`flash.size` must be a positive unsigned 32-bit size");
+  if (flashAddress + flashSize > ADDRESS_SPACE_SIZE) errors.push("flash range exceeds the 32-bit address space");
+
+  if (def.platform === "nordic") {
+    const ctrlApNum = def.ctrlAp?.num;
+    if (!Number.isInteger(ctrlApNum) || ctrlApNum < 0 || ctrlApNum > 255) {
+      errors.push("`ctrlAp.num` must be an integer from 0 to 255");
+    }
+    if (typeof def.ctrlAp?.idr !== "string" || !uint32(def.ctrlAp.idr)) {
+      errors.push("`ctrlAp.idr` must be a nonzero unsigned 32-bit hex string");
+    }
+    const eraseStates = ["ready", "readyToReset", "busy", "error"].map(state => def.eraseAllStatus?.[state]);
+    if (eraseStates.some(state => !Number.isInteger(state) || state < 0 || state > 0xffffffff)
+      || new Set(eraseStates).size !== eraseStates.length) {
+      errors.push("`eraseAllStatus` must define four distinct unsigned 32-bit status codes");
     }
   }
 
@@ -114,7 +166,9 @@ const targetDir = path.join(publicDir, "targets");
 // probe-filters.json now lives under public/targets/, so the recursive
 // findJsonFiles() walk below already picks it up.
 const files = findJsonFiles(targetDir);
-let hasError = false;
+const indexFile = path.join(targetDir, "index.json");
+let hasError = !files.includes(indexFile);
+if (hasError) console.error(`✗ ${path.relative(process.cwd(), indexFile)}: missing target index`);
 
 for (const file of files) {
   const rel = path.relative(process.cwd(), file);
@@ -150,16 +204,15 @@ for (const file of files) {
     continue;
   }
 
-  if (isTargetDef(file, targetDir)) {
-    const errors = validateTargetDef(parsed, file, targetDir);
-    if (errors.length > 0) {
-      console.error(`\u2717 ${rel}:`);
-      for (const e of errors) {
-        console.error(`    - ${e}`);
-      }
-      hasError = true;
-      continue;
+  const errors = file === indexFile ? validateTargetIndex(parsed)
+    : isTargetDef(file, targetDir) ? validateTargetDef(parsed, file, targetDir) : [];
+  if (errors.length > 0) {
+    console.error(`\u2717 ${rel}:`);
+    for (const e of errors) {
+      console.error(`    - ${e}`);
     }
+    hasError = true;
+    continue;
   }
 
   console.log(`\u2713 ${rel}`);
