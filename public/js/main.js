@@ -512,6 +512,13 @@ async function init() {
 
     bindCollapsible(dom.rttSettingsToggle, dom.rttSettingsContent, 'freeocd_rtt_settings_collapsed');
     bindCollapsible(dom.advancedDebugToggle, dom.advancedDebugContent, 'freeocd_advanced_debug_collapsed');
+    for (const toggle of [dom.rttSettingsToggle, dom.advancedDebugToggle]) {
+        toggle?.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.preventDefault();
+            if (!event.repeat) toggle.click();
+        });
+    }
 
     // Bind events
     dom.btnAgree.addEventListener('click', onDisclaimerAccept);

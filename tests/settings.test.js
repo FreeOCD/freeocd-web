@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
-    bindPersistedSettings, normalizeRttPollingInterval, normalizeRttScanRange, normalizeRttScanStart
+    bindCollapsible, bindPersistedSettings, normalizeRttPollingInterval, normalizeRttScanRange, normalizeRttScanStart
 } from '../public/js/ui/settings.js';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -28,4 +28,26 @@ it('normalizes stored and changed settings before applying them', () => {
     element.dispatchEvent(new Event('change'));
     expect(element.value).toBe('10');
     expect(storage.setItem).toHaveBeenCalledExactlyOnceWith('interval', '10');
+});
+
+it.each([null, 'false', 'true'])('keeps expanded state, visibility and storage in sync from %j', stored => {
+    const storage = { getItem: vi.fn().mockReturnValue(stored), setItem: vi.fn() };
+    vi.stubGlobal('localStorage', storage);
+    const toggle = new EventTarget();
+    let collapsed = true;
+    toggle.classList = {
+        contains: () => collapsed,
+        toggle: (_name, value) => { collapsed = value; }
+    };
+    toggle.setAttribute = vi.fn();
+    const content = { classList: { toggle: vi.fn() } };
+    const startsExpanded = stored === 'false';
+
+    bindCollapsible(toggle, content, 'panel');
+    expect(content.classList.toggle).toHaveBeenLastCalledWith('collapsed', !startsExpanded);
+    expect(toggle.setAttribute).toHaveBeenLastCalledWith('aria-expanded', String(startsExpanded));
+    toggle.dispatchEvent(new Event('click'));
+    expect(content.classList.toggle).toHaveBeenLastCalledWith('collapsed', startsExpanded);
+    expect(toggle.setAttribute).toHaveBeenLastCalledWith('aria-expanded', String(!startsExpanded));
+    expect(storage.setItem).toHaveBeenCalledExactlyOnceWith('panel', String(startsExpanded));
 });

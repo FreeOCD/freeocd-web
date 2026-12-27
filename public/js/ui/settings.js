@@ -61,15 +61,17 @@ export function bindPersistedSettings(bindings) {
 export function bindCollapsible(toggleEl, contentEl, key) {
     if (!toggleEl || !contentEl) return;
 
-    if (storage.get(key) === 'false') {
-        toggleEl.classList.remove('collapsed');
-        contentEl.classList.remove('collapsed');
+    function setCollapsed(collapsed) {
+        toggleEl.classList.toggle('collapsed', collapsed);
+        contentEl.classList.toggle('collapsed', collapsed);
+        toggleEl.setAttribute('aria-expanded', String(!collapsed));
     }
 
+    setCollapsed(storage.get(key) !== 'false');
+
     toggleEl.addEventListener('click', () => {
-        const isCollapsed = toggleEl.classList.contains('collapsed');
-        toggleEl.classList.toggle('collapsed');
-        contentEl.classList.toggle('collapsed');
-        storage.set(key, !isCollapsed);
+        const collapsed = !toggleEl.classList.contains('collapsed');
+        setCollapsed(collapsed);
+        storage.set(key, collapsed);
     });
 }
