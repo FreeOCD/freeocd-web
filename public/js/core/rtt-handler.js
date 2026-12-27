@@ -52,16 +52,16 @@ export class RTTHandler {
         console.log("Locating RTT control block...");
 
         const scanEnd = Math.min(this.scanStartAddress + this.scanRange, 0x100000000);
-        const alignedEnd = scanEnd - (scanEnd % 4);
-        for (let offset = 0; this.scanStartAddress + offset < alignedEnd; offset += this.scanStride) {
+        for (let offset = 0; this.scanStartAddress + offset < scanEnd; offset += this.scanStride) {
             signal?.throwIfAborted();
             const windowStart = this.scanStartAddress + offset;
             const leadingBytes = windowStart % 4;
             const readStart = windowStart - leadingBytes;
-            const windowEnd = Math.min(readStart + this.scanBlockSize, alignedEnd);
+            const windowEnd = Math.min(readStart + this.scanBlockSize, scanEnd);
+            const wordCount = Math.ceil((windowEnd - readStart) / 4);
             console.log(`Scanning at 0x${windowStart.toString(16)}`);
             try {
-                const words = await this.processor.readBlock(readStart, (windowEnd - readStart) / 4);
+                const words = await this.processor.readBlock(readStart, wordCount);
                 signal?.throwIfAborted();
                 const bytes = new Uint8Array(words.buffer, words.byteOffset, words.byteLength);
                 const data = bytes.subarray(leadingBytes, windowEnd - readStart);
