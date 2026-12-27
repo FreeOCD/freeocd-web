@@ -15,6 +15,7 @@ import { log } from '../ui/logger.js';
 import { normalizeRttPollingInterval, normalizeRttScanStart, normalizeRttScanRange } from '../ui/settings.js';
 import { operationLock } from './operation-lock.js';
 import { ConnectionSession } from './connection-session.js';
+import { formatWebUsbError } from '../transport/webusb-transport.js';
 
 const MAX_POLL_BACKOFF_MS = 2000;
 const MAX_MEMORY_ACCESS_LENGTH = 4096;
@@ -158,6 +159,10 @@ export function createRttController(ctx, {
         log('RTT log saved', 'success');
     }
 
+    function warnScan(message) {
+        log(message, 'warning');
+    }
+
     async function sendToRtt(data) {
         const handler = rttHandler;
         const queue = connection?.dapQueue;
@@ -222,7 +227,11 @@ export function createRttController(ctx, {
 
             // Create CortexM processor for RTT
             const processor = pendingSession.track(new DAPjs.CortexM(pendingSession.getTransport()));
-            await withTimeout(processor.connect(), DAP_CONNECT_TIMEOUT_MS, 'DAP connect');
+            try {
+                await withTimeout(processor.connect(), DAP_CONNECT_TIMEOUT_MS, 'DAP connect');
+            } catch (error) {
+                throw formatWebUsbError(error, 'connection');
+            }
             if (attempt.finalizing) return;
             log('DAP connected for RTT', 'success');
 
@@ -250,7 +259,7 @@ export function createRttController(ctx, {
                 withTimeout(processor.resume(), DAP_DISCONNECT_TIMEOUT_MS, 'RTT resume'));
             await halting;
             if (attempt.finalizing) return;
-            const numBufs = await runConnectStage(attempt, signal => handler.init({ signal }),
+            const numBufs = await runConnectStage(attempt, signal => handler.init({ signal, onScanWarning: warnScan }),
                 connectStageTimeoutMs, 'RTT initial scan');
             if (attempt.finalizing) return;
             if (numBufs < 0) {
@@ -502,7 +511,9 @@ export function createRttController(ctx, {
                 await processor[method]();
                 await sleep(RTT_RESET_SETTLE_MS);
                 signal.throwIfAborted();
-                if (await handler.init({ signal }) < 0) throw new Error('RTT control block not found after reset');
+                if (await handler.init({ signal, onScanWarning: warnScan }) < 0) {
+                    throw new Error('RTT control block not found after reset');
+                }
                 signal.throwIfAborted();
                 terminal?.enable(handler.hasDownChannel());
                 startRttDataPolling(attempt);

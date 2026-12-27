@@ -42,9 +42,10 @@ export class RTTHandler {
      * Initialize RTT by locating the control block in memory
      * @param {object} [options]
      * @param {AbortSignal} [options.signal]
+     * @param {function(string): void} [options.onScanWarning]
      * @returns {Promise<number>} Number of buffers found, or -1 if not found
      */
-    async init({ signal } = {}) {
+    async init({ signal, onScanWarning } = {}) {
         signal?.throwIfAborted();
         this.rttCtrlAddr = null;
         this.numBufUp = 0;
@@ -55,6 +56,9 @@ export class RTTHandler {
         console.log("Locating RTT control block...");
 
         const scanEnd = Math.min(this.scanStartAddress + this.scanRange, 0x100000000);
+        let successfulReads = 0;
+        let failedReads = 0;
+        let firstReadError;
         for (let offset = 0; this.scanStartAddress + offset < scanEnd; offset += this.scanStride) {
             signal?.throwIfAborted();
             const windowStart = this.scanStartAddress + offset;
@@ -63,10 +67,18 @@ export class RTTHandler {
             const windowEnd = Math.min(readStart + this.scanBlockSize, scanEnd);
             const wordCount = Math.ceil((windowEnd - readStart) / 4);
             console.log(`Scanning at 0x${windowStart.toString(16)}`);
+            let words;
             try {
+                words = await this.processor.readBlock(readStart, wordCount);
+            } catch (error) {
                 signal?.throwIfAborted();
-                const words = await this.processor.readBlock(readStart, wordCount);
-                signal?.throwIfAborted();
+                failedReads++;
+                firstReadError ??= error;
+                continue;
+            }
+            signal?.throwIfAborted();
+            successfulReads++;
+            try {
                 const bytes = new Uint8Array(words.buffer, words.byteOffset, words.byteLength);
                 const data = bytes.subarray(leadingBytes, windowEnd - readStart);
                 const hex = this.toHexString(data);
@@ -93,6 +105,14 @@ export class RTTHandler {
             }
         }
 
+        if (failedReads > 0) {
+            const details = firstReadError?.message ? ` First error: ${firstReadError.message}` : '';
+            if (successfulReads === 0) {
+                throw new Error(`RTT scan memory read failed for all ${failedReads} windows. Check the probe connection and target lock state.${details}`,
+                    { cause: firstReadError });
+            }
+            onScanWarning?.(`RTT scan could not read ${failedReads} of ${successfulReads + failedReads} windows.${details}`);
+        }
         console.log("RTT control block not found.");
         return -1;
     }

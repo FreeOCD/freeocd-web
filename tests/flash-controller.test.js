@@ -29,6 +29,37 @@ afterEach(() => {
 });
 
 describe('Flash preflight', () => {
+    it('stays in the connecting phase when the probe fails to open', async () => {
+        const handler = { validateFirmware: vi.fn(), recover: vi.fn() };
+        const started = Promise.withResolvers();
+        const opening = Promise.withResolvers();
+        const adi = { connect: vi.fn(() => { started.resolve(); return opening.promise; }), disconnect: vi.fn() };
+        vi.stubGlobal('navigator', { usb: {
+            requestDevice: vi.fn().mockResolvedValue({ productName: 'CMSIS-DAP Test' })
+        } });
+        vi.stubGlobal('DAPjs', { WebUSB: class {}, ADI: class { constructor() { return adi; } } });
+        const ctx = {
+            dom: { verifyCheckbox: { checked: false } },
+            targetManager: { createHandler: () => handler, getUsbFilters: () => [{ vendorId: 1 }], hasCapability: () => true },
+            stateManager: {
+                stopPolling: vi.fn(), setRttConnected: vi.fn(), setDeviceConnected: vi.fn(), setRttComponents: vi.fn()
+            },
+            getSelectDeviceOptions: () => ({}),
+            getParsedFirmware: () => ({ startAddress: 0, size: 4, data: new Uint8Array(4) }),
+            setButtonsEnabled: vi.fn(),
+            updateStatus: vi.fn()
+        };
+        const running = createFlashController(ctx).runFlash();
+        await started.promise;
+        expect(ctx.updateStatus).toHaveBeenLastCalledWith('Selected: CMSIS-DAP Test', false, true, 'Connecting');
+        opening.reject(new DOMException('Probe busy', 'NetworkError'));
+        await running;
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('Close other tools using the probe'), 'error');
+        expect(ctx.updateStatus).toHaveBeenLastCalledWith('Operation failed', false, false);
+        expect(ctx.updateStatus.mock.calls.some(args => args.includes('Mass Erasing'))).toBe(false);
+        expect(handler.recover).not.toHaveBeenCalled();
+    });
+
     it.each([
         [0x0017D000, 1, 'outside target flash'],
         [0x0017CFFC, 5, 'including word padding'],
@@ -139,6 +170,7 @@ describe('Post-connect operation watchdog', () => {
 
         await vi.advanceTimersByTimeAsync(inactivityTimeoutMs +
             (phase === 'verify' ? 2 * DAP_RECONNECT_DELAY_MS : 0));
+        expect(ctx.updateStatus).toHaveBeenCalledWith('Connected: CMSIS-DAP Test', true, true, 'Mass Erasing');
         if (phase === 'erase polling') expect(updateStepProgress).toHaveBeenLastCalledWith(1, 7, undefined);
         expect(wait).toHaveBeenCalledOnce();
         expect(wire.close).toHaveBeenCalledOnce();

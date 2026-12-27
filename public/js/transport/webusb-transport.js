@@ -3,6 +3,31 @@
 
 import { TransportInterface } from './transport-interface.js';
 
+export function formatWebUsbError(error, stage) {
+    let guidance;
+    switch (error?.name) {
+        case 'NotFoundError':
+            guidance = stage === 'selection'
+                ? 'No device selected. Please select a CMSIS-DAP device.'
+                : 'The probe was not found while connecting. Reconnect the probe and try again.';
+            break;
+        case 'SecurityError':
+            guidance = 'WebUSB permission denied. Check browser and operating system USB permissions, then try again.';
+            break;
+        case 'NetworkError':
+            guidance = 'USB communication failed. Close other tools using the probe, reconnect it, and try again.';
+            break;
+        case 'InvalidStateError':
+            guidance = 'The probe is not ready. Close other tools using it, reconnect it, and try again.';
+            break;
+        default:
+            return error;
+    }
+    const context = stage === 'selection' ? 'USB selection' : 'DAP connection';
+    const details = error.message ? `: ${error.message}` : '';
+    return new Error(`${guidance} (${context}, ${error.name}${details})`, { cause: error });
+}
+
 /**
  * WebUSB transport implementation
  * Wraps DAPjs.WebUSB to conform to the TransportInterface
@@ -69,10 +94,7 @@ export class WebUSBTransport extends TransportInterface {
         try {
             device = await navigator.usb.requestDevice({ filters });
         } catch (error) {
-            if (error.name === 'NotFoundError') {
-                throw new Error('No device selected. Please select a CMSIS-DAP device.', { cause: error });
-            }
-            throw error;
+            throw formatWebUsbError(error, 'selection');
         }
 
         if (!skipProbeCheck) {

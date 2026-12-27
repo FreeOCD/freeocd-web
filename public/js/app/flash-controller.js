@@ -19,6 +19,7 @@ import {
 } from '../ui/step-progress.js';
 import { operationLock } from './operation-lock.js';
 import { ConnectionSession } from './connection-session.js';
+import { formatWebUsbError } from '../transport/webusb-transport.js';
 
 // Step definitions for each operation mode
 export const FLASH_STEPS_VERIFY = ['🔌 Connect', '🗑️ Mass Erase', '📤 Flash', '✅ Verify', '🔄 Reset'];
@@ -186,10 +187,14 @@ export function createFlashController(ctx, { inactivityTimeoutMs = 30_000 } = {}
 
             const deviceName = session.getDeviceName();
             log(`Device selected: ${deviceName}`, 'success');
-            ctx.updateStatus(`Connected: ${deviceName}`, true, true, 'Mass Erasing');
+            ctx.updateStatus(`Selected: ${deviceName}`, false, true, 'Connecting');
 
             dap = session.track(new DAPjs.ADI(session.getTransport()));
-            await untilDisconnected(() => withTimeout(dap.connect(), DAP_CONNECT_TIMEOUT_MS, 'DAP connect'));
+            try {
+                await untilDisconnected(() => withTimeout(dap.connect(), DAP_CONNECT_TIMEOUT_MS, 'DAP connect'));
+            } catch (error) {
+                throw formatWebUsbError(error, 'connection');
+            }
             log('DAP connected', 'success');
             stepper.done();
 
@@ -198,6 +203,7 @@ export function createFlashController(ctx, { inactivityTimeoutMs = 30_000 } = {}
             // Step: Mass Erase
             stepper.begin();
             modifyingFirmware = true;
+            ctx.updateStatus(`Connected: ${deviceName}`, true, true, 'Mass Erasing');
             dap = await untilDisconnected(() => handler.recover(dap, reportProgress, resetOptions));
             modifyingFirmware = false;
             stepper.done();
