@@ -4,6 +4,7 @@ import { createFlashController } from '../public/js/app/flash-controller.js';
 import { operationLock } from '../public/js/app/operation-lock.js';
 import { NordicHandler } from '../public/js/platform/nordic-handler.js';
 import { log } from '../public/js/ui/logger.js';
+import { updateStepProgress } from '../public/js/ui/step-progress.js';
 import { sleep } from '../public/js/core/async-utils.js';
 import { DAP_DISCONNECT_TIMEOUT_MS, DAP_RECONNECT_DELAY_MS } from '../public/js/core/constants.js';
 
@@ -73,8 +74,9 @@ describe('Flash preflight', () => {
 });
 
 describe('Post-connect operation watchdog', () => {
-    it.each(['erase', 'write', 'verify', 'progressing write'])('handles %s according to inactivity', async phase => {
+    it.each(['erase', 'erase polling', 'write', 'verify', 'progressing write'])('handles %s according to inactivity', async phase => {
         vi.useFakeTimers();
+        const erasing = phase === 'erase' || phase === 'erase polling';
         const held = Promise.withResolvers();
         const closing = Promise.withResolvers();
         const wire = { open: vi.fn(), close: vi.fn(() => closing.promise), write: vi.fn() };
@@ -85,13 +87,19 @@ describe('Post-connect operation watchdog', () => {
         }
         vi.stubGlobal('navigator', { usb: { requestDevice: vi.fn().mockResolvedValue({ productName: 'CMSIS-DAP Test' }) } });
         vi.stubGlobal('DAPjs', { WebUSB: function () { return wire; }, ADI });
-        const wait = vi.fn(async dap => {
+        const wait = vi.fn(async (dap, progress) => {
+            if (phase === 'erase polling') {
+                for (let percent = 1; percent <= 7; percent++) {
+                    await sleep(100);
+                    progress(percent);
+                }
+            }
             await held.promise;
             await dap.transport.write('late');
         });
         const handler = {
             validateFirmware: vi.fn(),
-            recover: phase === 'erase' ? wait : vi.fn(dap => dap),
+            recover: erasing ? wait : vi.fn(dap => dap),
             createFreshDap: async transport => new ADI(transport),
             flash: phase === 'write' ? wait : vi.fn(async (_dap, _data, _addr, progress) => {
                 if (phase !== 'progressing write') return;
@@ -117,7 +125,7 @@ describe('Post-connect operation watchdog', () => {
         log.mockClear();
         const inactivityTimeoutMs = 750;
         const controller = createFlashController(ctx, { inactivityTimeoutMs });
-        const running = phase === 'erase' ? controller.runRecover() : controller.runFlash();
+        const running = erasing ? controller.runRecover() : controller.runFlash();
         if (phase === 'progressing write') {
             closing.resolve();
             await vi.advanceTimersByTimeAsync(2 * DAP_RECONNECT_DELAY_MS + 1000);
@@ -131,6 +139,7 @@ describe('Post-connect operation watchdog', () => {
 
         await vi.advanceTimersByTimeAsync(inactivityTimeoutMs +
             (phase === 'verify' ? 2 * DAP_RECONNECT_DELAY_MS : 0));
+        if (phase === 'erase polling') expect(updateStepProgress).toHaveBeenLastCalledWith(1, 7, undefined);
         expect(wait).toHaveBeenCalledOnce();
         expect(wire.close).toHaveBeenCalledOnce();
         expect(operationLock.isAnyLocked()).toBe(true);

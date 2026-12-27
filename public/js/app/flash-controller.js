@@ -150,6 +150,9 @@ export function createFlashController(ctx, { inactivityTimeoutMs = 30_000 } = {}
             }, inactivityTimeoutMs);
         }
 
+        const reportProgress = (p, text) => {
+            if (!signal.aborted) updateStepProgress(stepIdx, p, text);
+        };
         // Small helper so step bookkeeping cannot drift between operations
         const stepper = {
             begin() {
@@ -162,7 +165,7 @@ export function createFlashController(ctx, { inactivityTimeoutMs = 30_000 } = {}
                 if (signal.aborted) return;
                 if (p > previousProgress) refreshWatchdog();
                 previousProgress = p;
-                updateStepProgress(stepIdx, p, text);
+                reportProgress(p, text);
             }
         };
 
@@ -195,7 +198,7 @@ export function createFlashController(ctx, { inactivityTimeoutMs = 30_000 } = {}
             // Step: Mass Erase
             stepper.begin();
             modifyingFirmware = true;
-            dap = await untilDisconnected(() => handler.recover(dap, (p) => stepper.progress(p), resetOptions));
+            dap = await untilDisconnected(() => handler.recover(dap, reportProgress, resetOptions));
             modifyingFirmware = false;
             stepper.done();
 
