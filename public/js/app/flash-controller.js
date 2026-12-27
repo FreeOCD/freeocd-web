@@ -37,7 +37,7 @@ const RECOVER_STEPS = ['🔌 Connect', '🗑️ Mass Erase', '🔄 Reset'];
  *   - setButtonsEnabled {function}
  * @returns {object} Flash/Recover controller
  */
-export function createFlashController(ctx, { flashTimeoutMs = 120_000, recoverTimeoutMs = 60_000 } = {}) {
+export function createFlashController(ctx, { inactivityTimeoutMs = 30_000 } = {}) {
     const { targetManager, stateManager } = ctx;
     let activeOperation;
 
@@ -113,14 +113,34 @@ export function createFlashController(ctx, { flashTimeoutMs = 120_000, recoverTi
         let dap;
         let stepIdx = 0;
         let operationTimer;
+        let watchdogEnabled = false;
+        let previousProgress = 0;
         let modifyingFirmware = false;
+
+        function refreshWatchdog() {
+            if (!watchdogEnabled || signal.aborted) return;
+            clearTimeout(operationTimer);
+            operationTimer = setTimeout(() => {
+                controller.abort(new Error(`${title} timed out after ${inactivityTimeoutMs} ms without progress`));
+                if (modifyingFirmware) {
+                    log('Device state may be indeterminate after a timeout during erase or write. Run Flash or Recover again.', 'warning');
+                }
+            }, inactivityTimeoutMs);
+        }
 
         // Small helper so step bookkeeping cannot drift between operations
         const stepper = {
-            begin() { activateStep(stepIdx); },
+            begin() {
+                previousProgress = 0;
+                refreshWatchdog();
+                activateStep(stepIdx);
+            },
             done() { completeStep(stepIdx); stepIdx++; },
             progress(p, text) {
-                if (!signal.aborted) updateStepProgress(stepIdx, p, text);
+                if (signal.aborted) return;
+                if (p > previousProgress) refreshWatchdog();
+                previousProgress = p;
+                updateStepProgress(stepIdx, p, text);
             }
         };
 
@@ -148,13 +168,7 @@ export function createFlashController(ctx, { flashTimeoutMs = 120_000, recoverTi
             log('DAP connected', 'success');
             stepper.done();
 
-            const timeoutMs = type === 'FLASH' ? flashTimeoutMs : recoverTimeoutMs;
-            operationTimer = setTimeout(() => {
-                controller.abort(new Error(`${title} timed out after ${timeoutMs} ms`));
-                if (modifyingFirmware) {
-                    log('Device state may be indeterminate after a timeout during erase or write. Run Flash or Recover again.', 'warning');
-                }
-            }, timeoutMs);
+            watchdogEnabled = true;
 
             // Step: Mass Erase
             stepper.begin();

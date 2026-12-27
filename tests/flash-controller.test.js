@@ -4,6 +4,8 @@ import { createFlashController } from '../public/js/app/flash-controller.js';
 import { operationLock } from '../public/js/app/operation-lock.js';
 import { NordicHandler } from '../public/js/platform/nordic-handler.js';
 import { log } from '../public/js/ui/logger.js';
+import { sleep } from '../public/js/core/async-utils.js';
+import { DAP_RECONNECT_DELAY_MS } from '../public/js/core/constants.js';
 
 vi.mock('../public/js/ui/logger.js', () => ({ log: vi.fn(), clearLog: vi.fn() }));
 vi.mock('../public/js/ui/step-progress.js', () => ({
@@ -70,8 +72,8 @@ describe('Flash preflight', () => {
     });
 });
 
-describe('Post-connect operation deadline', () => {
-    it.each(['erase', 'write', 'verify'])('times out during %s and holds the lease through USB cleanup', async phase => {
+describe('Post-connect operation watchdog', () => {
+    it.each(['erase', 'write', 'verify', 'progressing write'])('handles %s according to inactivity', async phase => {
         vi.useFakeTimers();
         const held = Promise.withResolvers();
         const closing = Promise.withResolvers();
@@ -91,8 +93,14 @@ describe('Post-connect operation deadline', () => {
             validateFirmware: vi.fn(),
             recover: phase === 'erase' ? wait : vi.fn(dap => dap),
             createFreshDap: async transport => new ADI(transport),
-            flash: phase === 'write' ? wait : vi.fn(),
-            verify: wait,
+            flash: phase === 'write' ? wait : vi.fn(async (_dap, _data, _addr, progress) => {
+                if (phase !== 'progressing write') return;
+                for (const percent of [25, 50, 75, 100]) {
+                    await sleep(250);
+                    progress(percent);
+                }
+            }),
+            verify: phase === 'progressing write' ? vi.fn(() => ({ success: true })) : wait,
             reset: vi.fn()
         };
         const ctx = {
@@ -107,9 +115,22 @@ describe('Post-connect operation deadline', () => {
             updateStatus: vi.fn()
         };
         log.mockClear();
-        const controller = createFlashController(ctx, { flashTimeoutMs: 3000, recoverTimeoutMs: 25 });
+        const inactivityTimeoutMs = 750;
+        const controller = createFlashController(ctx, { inactivityTimeoutMs });
         const running = phase === 'erase' ? controller.runRecover() : controller.runFlash();
-        await vi.advanceTimersByTimeAsync(phase === 'erase' ? 25 : 3000);
+        if (phase === 'progressing write') {
+            closing.resolve();
+            await vi.advanceTimersByTimeAsync(2 * DAP_RECONNECT_DELAY_MS + 1000);
+            await running;
+            expect(handler.verify).toHaveBeenCalledOnce();
+            expect(handler.reset).toHaveBeenCalledOnce();
+            expect(ctx.updateStatus).toHaveBeenLastCalledWith('Operation completed (disconnected)', false, false);
+            expect(operationLock.isAnyLocked()).toBe(false);
+            return;
+        }
+
+        await vi.advanceTimersByTimeAsync(inactivityTimeoutMs +
+            (phase === 'verify' ? 2 * DAP_RECONNECT_DELAY_MS : 0));
         expect(wait).toHaveBeenCalledOnce();
         expect(wire.close).toHaveBeenCalledOnce();
         expect(operationLock.isAnyLocked()).toBe(true);
