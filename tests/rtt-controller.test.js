@@ -101,15 +101,17 @@ describe('RTT lifecycle', () => {
         await vi.advanceTimersByTimeAsync(stage === 'scan' ? RTT_RESET_SETTLE_MS : 0);
         expect(controller.canCancelConnect()).toBe(true);
         await vi.advanceTimersByTimeAsync(25);
+        if (stage === 'scan') expect(initRtt.mock.calls[0][0].signal.aborted).toBe(true);
+        expect(close).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(250);
         await first;
         expect(ctx.updateStatus).toHaveBeenLastCalledWith('RTT connection failed', false, false);
         expect(log).toHaveBeenCalledWith(expect.stringContaining('timed out after 25 ms'), 'error');
         expect(close).toHaveBeenCalledOnce();
         expect(operationLock.isAnyLocked()).toBe(false);
         if (stage === 'scan') {
-            expect(initRtt.mock.calls[0][0].aborted).toBe(true);
-            expect(processor.resume).toHaveBeenCalledOnce();
-            expect(processor.resume).toHaveBeenCalledBefore(close);
+            expect(processor.resume).not.toHaveBeenCalled();
+            expect(log).toHaveBeenCalledWith(expect.stringContaining('target resume was skipped'), 'warning');
         } else {
             expect(processor.halt).not.toHaveBeenCalled();
             expect(processor.resume).not.toHaveBeenCalled();
@@ -125,6 +127,61 @@ describe('RTT lifecycle', () => {
         expect(close).toHaveBeenCalledOnce();
         await controller.disconnectRtt();
     });
+
+    it.each(['scan cancellation', 'scan timeout', 'reset timeout'])(
+        'drains issued traffic without starting another wire command on %s',
+        async scenario => {
+            const { RTTHandler } = await vi.importActual('../public/js/core/rtt-handler.js');
+            const { controller, processor, close } = setup(vi.fn().mockResolvedValue(device), { connectStageTimeoutMs: 25 });
+            const reply = Promise.withResolvers();
+            const wireWrite = vi.fn().mockResolvedValue(undefined);
+            const wireRead = vi.fn(() => reply.promise);
+            globalThis.DAPjs.WebUSB = class { open() {} close = close; write = wireWrite; read = wireRead; };
+            let transport;
+            globalThis.DAPjs.CortexM = class {
+                constructor(dapTransport) {
+                    transport = dapTransport;
+                    processor.connect.mockImplementation(() => transport.open());
+                    return processor;
+                }
+            };
+            const scan = scenario.startsWith('scan');
+            const multiCommand = async () => {
+                await transport.write('first');
+                await transport.read();
+                await transport.write('second');
+                return new Uint32Array(1024);
+            };
+            if (scan) {
+                processor.readBlock = vi.fn(multiCommand);
+                initRtt.mockImplementationOnce(options => new RTTHandler(processor).init(options));
+            } else {
+                processor.softReset.mockImplementationOnce(multiCommand);
+            }
+            processor.resume.mockImplementationOnce(() => transport.write('resume'));
+
+            const connecting = controller.connectRtt();
+            await vi.advanceTimersByTimeAsync(scan ? RTT_RESET_SETTLE_MS : 0);
+            expect(wireRead).toHaveBeenCalledOnce();
+            const disconnecting = scenario === 'scan cancellation' ? controller.disconnectRtt() : connecting;
+            await vi.advanceTimersByTimeAsync(scenario.endsWith('timeout') ? 25 : 0);
+            expect(wireWrite.mock.calls).toEqual([['first']]);
+            expect(processor.resume).not.toHaveBeenCalled();
+            expect(close).not.toHaveBeenCalled();
+            if (scan) expect(initRtt.mock.lastCall[0].signal.aborted).toBe(true);
+
+            reply.resolve(new DataView(new ArrayBuffer(0)));
+            await disconnecting;
+            await connecting;
+            expect(wireWrite.mock.calls).toEqual(scan ? [['first'], ['resume']] : [['first']]);
+            if (scan) {
+                expect(processor.readBlock).toHaveBeenCalledOnce();
+                expect(processor.resume).toHaveBeenCalledOnce();
+                expect(processor.resume).toHaveBeenCalledBefore(close);
+            }
+            expect(close).toHaveBeenCalledOnce();
+        }
+    );
 
     it('times out a hung poll, drops queued work, and ignores its late result after reconnect', async () => {
         const { controller, ctx, processor, close } = setup(vi.fn().mockResolvedValue(device), { operationTimeoutMs: 25 });
@@ -637,6 +694,10 @@ describe('RTT lifecycle', () => {
 
         const disconnecting = controller.disconnectRtt();
         await vi.advanceTimersByTimeAsync(0);
+        expect(processor.resume).not.toHaveBeenCalled();
+        expect(initRtt.mock.lastCall[0].signal.aborted).toBe(true);
+        scan.resolve(1);
+        await vi.advanceTimersByTimeAsync(0);
         expect(processor.resume).toHaveBeenCalledOnce();
         expect(processor.disconnect).not.toHaveBeenCalled();
         expect(operationLock.isAnyLocked()).toBe(true);
@@ -647,7 +708,6 @@ describe('RTT lifecycle', () => {
         expect(processor.disconnect).toHaveBeenCalledOnce();
         expect(operationLock.isAnyLocked()).toBe(false);
 
-        scan.resolve(1);
         await connecting;
         expect(processor.resume).toHaveBeenCalledOnce();
         expect(enable).not.toHaveBeenCalled();

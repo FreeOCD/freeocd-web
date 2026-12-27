@@ -40,9 +40,12 @@ export class RTTHandler {
 
     /**
      * Initialize RTT by locating the control block in memory
+     * @param {object} [options]
+     * @param {AbortSignal} [options.signal]
      * @returns {Promise<number>} Number of buffers found, or -1 if not found
      */
-    async init(signal) {
+    async init({ signal } = {}) {
+        signal?.throwIfAborted();
         this.rttCtrlAddr = null;
         this.numBufUp = 0;
         this.numBufDown = 0;
@@ -61,6 +64,7 @@ export class RTTHandler {
             const wordCount = Math.ceil((windowEnd - readStart) / 4);
             console.log(`Scanning at 0x${windowStart.toString(16)}`);
             try {
+                signal?.throwIfAborted();
                 const words = await this.processor.readBlock(readStart, wordCount);
                 signal?.throwIfAborted();
                 const bytes = new Uint8Array(words.buffer, words.byteOffset, words.byteLength);

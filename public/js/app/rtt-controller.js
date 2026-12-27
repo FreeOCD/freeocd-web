@@ -18,6 +18,7 @@ import { ConnectionSession } from './connection-session.js';
 
 const MAX_POLL_BACKOFF_MS = 2000;
 const MAX_MEMORY_ACCESS_LENGTH = 4096;
+const CONNECT_STAGE_DRAIN_TIMEOUT_MS = 250;
 
 function createDapQueue(timeoutMs, onTimeout) {
     const pending = [];
@@ -76,7 +77,11 @@ function parseMemoryAccess(addressText, length) {
     return address;
 }
 
-function runConnectStage(run, signal, timeoutMs, label) {
+function runConnectStage(attempt, run, timeoutMs, label) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const stage = { controller, settled: null };
+    attempt.connectStage = stage;
     let onAbort;
     const cancelled = new Promise((_, reject) => {
         onAbort = () => reject(signal.reason);
@@ -84,9 +89,16 @@ function runConnectStage(run, signal, timeoutMs, label) {
     });
     const task = Promise.resolve().then(() => {
         signal.throwIfAborted();
-        return run();
+        return run(signal);
+    }).finally(() => {
+        attempt.connectStage = null;
     });
+    stage.settled = task.then(() => {}, () => {});
     return withTimeout(Promise.race([task, cancelled]), timeoutMs, label)
+        .catch(error => {
+            controller.abort(error);
+            throw error;
+        })
         .finally(() => signal.removeEventListener('abort', onAbort));
 }
 
@@ -182,7 +194,10 @@ export function createRttController(ctx, {
         }
 
         const transportAbort = new AbortController();
-        const pendingSession = new ConnectionSession(transportAbort.signal);
+        const pendingSession = new ConnectionSession(transportAbort.signal, {
+            // An issued command can finish reading its reply, but no new command may start.
+            beforeWrite: () => attempt.connectStage?.controller.signal.throwIfAborted()
+        });
         const dapQueue = createDapQueue(operationTimeoutMs, error => {
             if (connection !== attempt || attempt.finalizing) return;
             transportAbort.abort(error);
@@ -190,7 +205,7 @@ export function createRttController(ctx, {
             finalizeRtt(attempt, 'RTT operation timed out')
                 .catch(error => log(`RTT cleanup failed: ${error.message}`, 'error'));
         });
-        const attempt = { lease, pendingSession, transportAbort, dapQueue, finalizing: null, resumeTarget: null,
+        const attempt = { lease, pendingSession, transportAbort, dapQueue, finalizing: null, resumeTarget: null, connectStage: null,
             canCancel: false, resetting: false, streamGeneration: 0 };
         connection = attempt;
 
@@ -213,7 +228,7 @@ export function createRttController(ctx, {
 
             attempt.canCancel = true;
             ctx.updateUtilityButtons();
-            await runConnectStage(() => processor.softReset(), dapQueue.signal, connectStageTimeoutMs, 'RTT initial soft reset');
+            await runConnectStage(attempt, () => processor.softReset(), connectStageTimeoutMs, 'RTT initial soft reset');
             if (attempt.finalizing) return;
             await sleep(RTT_RESET_SETTLE_MS);
             if (attempt.finalizing) return;
@@ -235,7 +250,7 @@ export function createRttController(ctx, {
                 withTimeout(processor.resume(), DAP_DISCONNECT_TIMEOUT_MS, 'RTT resume'));
             await halting;
             if (attempt.finalizing) return;
-            const numBufs = await runConnectStage(() => handler.init(dapQueue.signal), dapQueue.signal,
+            const numBufs = await runConnectStage(attempt, signal => handler.init({ signal }),
                 connectStageTimeoutMs, 'RTT initial scan');
             if (attempt.finalizing) return;
             if (numBufs < 0) {
@@ -289,6 +304,8 @@ export function createRttController(ctx, {
 
         stopRttDataPolling();
         stateManager.stopPolling();
+        const stage = attempt.connectStage;
+        stage?.controller.abort();
         const draining = attempt.dapQueue.close();
         if (attempt.transportAbort.signal.aborted) attempt.dapQueue.abandonActive();
         attempt.finalizing = Promise.resolve().then(async () => {
@@ -304,7 +321,15 @@ export function createRttController(ctx, {
             stateManager.setDeviceConnected(false);
 
             try {
-                if (attempt.resumeTarget) {
+                if (stage) {
+                    try {
+                        await withTimeout(stage.settled, CONNECT_STAGE_DRAIN_TIMEOUT_MS, 'RTT connect stage drain');
+                    } catch (error) {
+                        attempt.transportAbort.abort(error);
+                        log(attempt.resumeTarget ? `${error.message}; target resume was skipped` : error.message, 'warning');
+                    }
+                }
+                if (attempt.resumeTarget && !attempt.transportAbort.signal.aborted) {
                     try {
                         await attempt.resumeTarget();
                     } catch (error) {
@@ -477,7 +502,7 @@ export function createRttController(ctx, {
                 await processor[method]();
                 await sleep(RTT_RESET_SETTLE_MS);
                 signal.throwIfAborted();
-                if (await handler.init(signal) < 0) throw new Error('RTT control block not found after reset');
+                if (await handler.init({ signal }) < 0) throw new Error('RTT control block not found after reset');
                 signal.throwIfAborted();
                 terminal?.enable(handler.hasDownChannel());
                 startRttDataPolling(attempt);
