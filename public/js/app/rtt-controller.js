@@ -119,9 +119,6 @@ export function createRttController(ctx) {
             if (attempt.finalizing) return;
             await sleep(RTT_RESET_SETTLE_MS);
             if (attempt.finalizing) return;
-            await processor.halt();
-            if (attempt.finalizing) return;
-
             // Get RTT settings
             const scanStart = parseInt(dom.rttScanStart.value, 16) || 0x20000000;
             const scanRange = parseInt(dom.rttScanRange.value, 16) || 0x10000;
@@ -134,13 +131,26 @@ export function createRttController(ctx) {
                 scanRange: scanRange
             });
 
-            const numBufs = await handler.init();
-            if (attempt.finalizing) return;
-            if (numBufs < 0) {
-                throw new Error('RTT control block not found');
+            await processor.halt();
+            let initialized = false;
+            try {
+                if (attempt.finalizing) return;
+                const numBufs = await handler.init();
+                if (attempt.finalizing) return;
+                if (numBufs < 0) {
+                    throw new Error('RTT control block not found');
+                }
+                initialized = true;
+                log(`RTT initialized: ${numBufs} buffers found`, 'success');
+            } finally {
+                if (!initialized && !attempt.finalizing) {
+                    try {
+                        await processor.resume();
+                    } catch (error) {
+                        log(`RTT resume during cleanup failed: ${error.message}`, 'warning');
+                    }
+                }
             }
-
-            log(`RTT initialized: ${numBufs} buffers found`, 'success');
 
             await processor.resume();
             if (attempt.finalizing) return;

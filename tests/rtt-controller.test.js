@@ -5,7 +5,8 @@ import { StateManager } from '../public/js/core/state-manager.js';
 import { log } from '../public/js/ui/logger.js';
 
 const { init, disable, enable } = vi.hoisted(() => ({ init: vi.fn(), disable: vi.fn(), enable: vi.fn() }));
-const { read, getBufferInfo, write } = vi.hoisted(() => ({
+const { initRtt, read, getBufferInfo, write } = vi.hoisted(() => ({
+    initRtt: vi.fn().mockResolvedValue(1),
     read: vi.fn().mockResolvedValue(new Uint8Array()),
     getBufferInfo: vi.fn(),
     write: vi.fn()
@@ -15,7 +16,7 @@ vi.mock('../public/js/ui/logger.js', () => ({ log: vi.fn() }));
 
 vi.mock('../public/js/core/rtt-handler.js', () => ({
     RTTHandler: class {
-        init = vi.fn().mockResolvedValue(1);
+        init = initRtt;
         read = read;
         getBufferInfo = getBufferInfo;
     }
@@ -89,6 +90,23 @@ describe('RTT lifecycle', () => {
         await pending;
         expect(ctx.updateStatus).toHaveBeenLastCalledWith('RTT connection failed', false, false);
         expect(ctx.setButtonsEnabled).toHaveBeenLastCalledWith(true);
+        expect(operationLock.isAnyLocked()).toBe(false);
+    });
+
+    it.each([false, true])('resumes before disconnect on init failure (resume fails: %s)', async resumeFails => {
+        initRtt.mockRejectedValueOnce(new Error('Invalid RTT descriptor'));
+        const { controller, ctx, processor } = setup(vi.fn().mockResolvedValue(device));
+        if (resumeFails) processor.resume.mockRejectedValueOnce(new Error('Probe stopped responding'));
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        await connecting;
+
+        expect(processor.halt).toHaveBeenCalledBefore(initRtt);
+        expect(initRtt).toHaveBeenCalledBefore(processor.resume);
+        expect(processor.resume).toHaveBeenCalledOnce();
+        expect(processor.resume).toHaveBeenCalledBefore(processor.disconnect);
+        expect(log).toHaveBeenCalledWith('RTT connection error: Invalid RTT descriptor', 'error');
+        expect(ctx.updateStatus).toHaveBeenLastCalledWith('RTT connection failed', false, false);
         expect(operationLock.isAnyLocked()).toBe(false);
     });
 
