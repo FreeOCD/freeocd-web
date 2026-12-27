@@ -81,6 +81,19 @@ describe('parseIntelHex', () => {
         expect(() => parseIntelHex(hexRecord(2, 0, [1, 2, 3]))).toThrow(/extended segment address/);
     });
 
+    it.each([[2, 2, 'extended segment'], [3, 4, 'start address'], [4, 2, 'extended linear'], [5, 4, 'start address']])(
+        'validates the address and length of control record type %i', (type, length, message) => {
+            expect(() => parseIntelHex(hexRecord(type, 1, Array(length).fill(0)))).toThrow(message);
+            expect(() => parseIntelHex(hexRecord(type, 0, Array(length - 1).fill(0)))).toThrow(message);
+        }
+    );
+
+    it.each([1, 2, 3, 4, 5, 7])('rejects a control or unknown record of type %i after EOF', type => {
+        const length = ({ 2: 2, 3: 4, 4: 2, 5: 4 })[type] ?? 0;
+        expect(() => parseIntelHex(`${EOF_RECORD}\n${hexRecord(type, 0, Array(length).fill(0))}`))
+            .toThrow(/Record after EOF.*line 2/);
+    });
+
     it('rejects files without data', () => {
         expect(() => parseIntelHex(EOF_RECORD)).toThrow(/No data found/);
         expect(() => parseIntelHex('')).toThrow(/No data found/);

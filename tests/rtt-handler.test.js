@@ -28,6 +28,18 @@ function setup({ up = [], down = [] } = {}) {
 }
 
 describe('RTT buffer descriptors', () => {
+    it.each([0x1000, 0x2000])('bounds scan windows and candidate reads at 32-bit addresses (range %i)', async scanRange => {
+        const readBlock = vi.fn(async (start, count) => {
+            const words = new Uint32Array(count);
+            const bytes = new Uint8Array(words.buffer);
+            bytes.set(new TextEncoder().encode('SEGGER RTT'), 0xfffffff4 - start);
+            return words;
+        });
+        const handler = new RTTHandler({ readBlock }, { scanStartAddress: 0xfffff000, scanRange });
+        await expect(handler.init()).resolves.toBe(-1);
+        expect(readBlock.mock.calls).toEqual([[0xfffff000, 1024], [0xfffff800, 512]]);
+    });
+
     it.each([
         { size: 0 },
         { size: 1024 * 1024 + 1 },

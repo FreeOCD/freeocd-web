@@ -14,6 +14,7 @@ export class StateManager {
         this._isDeviceConnected = false;
         this._rttProcessor = null;
         this._rttHandler = null;
+        this._runDapOp = null;
 
         // Polling control
         this._isPolling = false;
@@ -58,9 +59,10 @@ export class StateManager {
     }
     
     // Set RTT processor and handler
-    setRttComponents(processor, handler) {
+    setRttComponents(processor, handler, runDapOp = null) {
         this._rttProcessor = processor;
         this._rttHandler = handler;
+        this._runDapOp = runDapOp;
     }
     
     // Get current state
@@ -157,7 +159,8 @@ export class StateManager {
         
         try {
             // Try to get core state to verify connection
-            await this._rttProcessor.getState();
+            const processor = this._rttProcessor;
+            await this._runDapOp(() => processor.getState());
             
             if (!signal.aborted && !this._isDeviceConnected) {
                 this.setDeviceConnected(true);

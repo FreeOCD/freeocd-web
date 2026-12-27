@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { operationLock } from '../public/js/app/operation-lock.js';
 import { createRttController } from '../public/js/app/rtt-controller.js';
 import { StateManager } from '../public/js/core/state-manager.js';
+import { DAP_DISCONNECT_TIMEOUT_MS, RESET_SETTLE_MS } from '../public/js/core/constants.js';
 import { log } from '../public/js/ui/logger.js';
 
 const { init, disable, enable } = vi.hoisted(() => ({ init: vi.fn(), disable: vi.fn(), enable: vi.fn() }));
+const { terminalOptions, send } = vi.hoisted(() => ({ terminalOptions: vi.fn(), send: vi.fn() }));
 const { initRtt, read, getBufferInfo, write } = vi.hoisted(() => ({
     initRtt: vi.fn().mockResolvedValue(1),
     read: vi.fn().mockResolvedValue(new Uint8Array()),
@@ -18,12 +20,14 @@ vi.mock('../public/js/core/rtt-handler.js', () => ({
     RTTHandler: class {
         init = initRtt;
         read = read;
+        write = send;
         getBufferInfo = getBufferInfo;
     }
 }));
 
 vi.mock('../public/js/core/terminal.js', () => ({
     Terminal: class {
+        constructor(_element, options) { terminalOptions(options); }
         init = init;
         disable = disable;
         enable = enable;
@@ -42,6 +46,7 @@ function setup(requestDevice) {
         halt: vi.fn().mockResolvedValue(undefined),
         resume: vi.fn().mockResolvedValue(undefined),
         readBytes: vi.fn().mockResolvedValue(Uint8Array.of(1)),
+        reset: vi.fn(),
         writeMem8: vi.fn(),
         getState: vi.fn().mockResolvedValue(4)
     };
@@ -71,6 +76,83 @@ afterEach(() => {
 });
 
 describe('RTT lifecycle', () => {
+    it('serializes health, poll, memory access, resets, and terminal sends', async () => {
+        const { controller, ctx, processor } = setup(vi.fn().mockResolvedValue(device));
+        ctx.dom.memReadLength = { value: '4' };
+        ctx.dom.memReadAddress = { value: '20000000' };
+        const health = Promise.withResolvers();
+        let active = 0;
+        let maxActive = 0;
+        const order = [];
+        const track = (name, result) => async () => {
+            order.push(name);
+            maxActive = Math.max(maxActive, ++active);
+            try { return await result; }
+            finally { active--; }
+        };
+        processor.getState.mockImplementationOnce(track('health', health.promise));
+        read.mockImplementationOnce(track('poll', Uint8Array.of(65)));
+        processor.readBytes.mockImplementationOnce(track('memory', Uint8Array.of(1)));
+        send.mockImplementationOnce(track('send', 2));
+        const connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        await connecting;
+        processor.softReset.mockImplementationOnce(track('soft reset'));
+        processor.reset.mockImplementationOnce(track('hard reset'));
+        const ops = [
+            controller.readMemory(),
+            controller.performSoftReset(),
+            controller.performHardReset(),
+            terminalOptions.mock.lastCall[0].onSend('x\n')
+        ];
+        expect(order).toEqual(['health']);
+        health.resolve(4);
+        await vi.advanceTimersByTimeAsync(2 * RESET_SETTLE_MS);
+        await Promise.all(ops);
+        expect(order).toEqual(['health', 'poll', 'memory', 'soft reset', 'hard reset', 'send']);
+        expect(maxActive).toBe(1);
+        await controller.disconnectRtt();
+    });
+
+    it('skips an empty download but saves a nonempty RTT log', () => {
+        setup(vi.fn());
+        const anchor = { click: vi.fn() };
+        vi.stubGlobal('document', { createElement: vi.fn().mockReturnValue(anchor) });
+        vi.stubGlobal('URL', { createObjectURL: vi.fn().mockReturnValue('blob:log'), revokeObjectURL: vi.fn() });
+        const { onSave } = terminalOptions.mock.lastCall[0];
+        onSave('');
+        expect(anchor.click).not.toHaveBeenCalled();
+        expect(URL.createObjectURL).not.toHaveBeenCalled();
+        expect(log).toHaveBeenCalledWith('No RTT output to save', 'info');
+        onSave('RTT output');
+        expect(anchor.click).toHaveBeenCalledOnce();
+        expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:log');
+    });
+
+    it('cancels queued work and discards an old poll result after reconnect', async () => {
+        const { controller, processor } = setup(vi.fn().mockResolvedValue(device));
+        const stalled = Promise.withResolvers();
+        read.mockReturnValueOnce(stalled.promise);
+        let connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        await connecting;
+        const command = controller.performHardReset();
+        const disconnecting = controller.disconnectRtt();
+        await command;
+        expect(processor.reset).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(DAP_DISCONNECT_TIMEOUT_MS);
+        await disconnecting;
+        expect(processor.disconnect).not.toHaveBeenCalled();
+
+        connecting = controller.connectRtt();
+        await vi.advanceTimersByTimeAsync(1000);
+        await connecting;
+        stalled.resolve(new TextEncoder().encode('old session'));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(write).not.toHaveBeenCalled();
+        await controller.disconnectRtt();
+    });
+
     it('normalizes untrusted polling values again at connect time', async () => {
         const { controller, ctx } = setup(vi.fn().mockResolvedValue(device));
         ctx.dom.rttPollingInterval.value = '-1';
@@ -187,12 +269,12 @@ describe('RTT lifecycle', () => {
         await connecting;
         expect(read).toHaveBeenCalledExactlyOnceWith(0);
 
-        await controller.disconnectRtt();
-        expect(operationLock.isAnyLocked()).toBe(false);
+        const disconnecting = controller.disconnectRtt();
         expect(write).not.toHaveBeenCalled();
 
         resolve(new TextEncoder().encode('last RTT bytes'));
-        await promise;
+        await disconnecting;
+        expect(operationLock.isAnyLocked()).toBe(false);
         expect(write).toHaveBeenCalledExactlyOnceWith('last RTT bytes', 'output');
         expect(getBufferInfo).not.toHaveBeenCalled();
 
