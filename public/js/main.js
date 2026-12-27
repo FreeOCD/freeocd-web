@@ -35,6 +35,7 @@ import {
 const targetManager = new TargetManager();
 const stateManager = new StateManager();
 let parsedFirmware = null;
+let fileSelectionGeneration = 0;
 let baseDeviceStatus = 'No device connected';
 
 // =============================================================================
@@ -179,13 +180,17 @@ function setButtonsEnabled(enabled) {
     const hasFirmware = parsedFirmware !== null;
 
     // Flash requires both a target and a firmware file.
-    dom.btnFlash.disabled = !enabled || !hasTarget || !hasFirmware || currentLock === 'RTT';
+    dom.btnFlash.disabled = !enabled || !hasTarget || !hasFirmware || currentLock !== null;
     // Recover performs a mass erase and does not consume the firmware file, so
     // it must stay available whenever a recover-capable target is selected.
-    dom.btnRecover.disabled = !enabled || !hasTarget || currentLock === 'RTT';
+    dom.btnRecover.disabled = !enabled || !hasTarget || currentLock !== null;
 
-    // RTT button: disabled if Flash/Recover operation is in progress
-    dom.rttConnectBtn.disabled = (currentLock === 'FLASH' || currentLock === 'RECOVER');
+    updateRttButton(currentLock);
+}
+
+function updateRttButton(currentLock) {
+    dom.rttConnectBtn.disabled = !WebUSBTransport.isSupported() || rttController.isTransitioning()
+        || currentLock === 'FLASH' || currentLock === 'RECOVER';
 }
 
 function updateUtilityButtons() {
@@ -204,8 +209,7 @@ function updateUtilityButtons() {
     dom.btnControlSwjPins.disabled = !connected;
     dom.btnSetSwjClock.disabled = !connected;
 
-    // Update RTT button based on lock state
-    dom.rttConnectBtn.disabled = (currentLock === 'FLASH' || currentLock === 'RECOVER');
+    updateRttButton(currentLock);
 }
 
 // =============================================================================
@@ -224,7 +228,7 @@ const controllerContext = {
 };
 
 const rttController = createRttController(controllerContext);
-const flashController = createFlashController({ ...controllerContext, rttController });
+const flashController = createFlashController(controllerContext);
 
 // =============================================================================
 // StateManager Initialization
@@ -232,10 +236,7 @@ const flashController = createFlashController({ ...controllerContext, rttControl
 
 stateManager.setCallbacks({
     onLog: (message, type) => log(message, type),
-    onCleanup: async () => {
-        // Trigger cleanup when error is detected
-        await rttController.cleanupRtt();
-    }
+    onCleanup: rttController.handleHealthFailure
 });
 
 stateManager.on('stateChange', (_state) => {
@@ -248,7 +249,6 @@ stateManager.on('rttConnected', () => {
 
 stateManager.on('rttDisconnected', () => {
     dom.rttConnectBtn.textContent = '▶️ Connect RTT';
-    // Button state is updated in disconnectRtt()
 });
 
 // =============================================================================
@@ -385,44 +385,42 @@ function clearFileInfo() {
 }
 
 function onFileChange(event) {
+    const generation = ++fileSelectionGeneration;
     const file = event.target.files[0];
-    if (!file) {
-        clearFileInfo();
-        updateStepPreview();
-        // Flash is disabled internally via missing firmware, but Recover stays
-        // available when a recover-capable target is selected.
-        setButtonsEnabled(true);
-        return;
-    }
+    clearFileInfo();
+    updateStepPreview();
+    setButtonsEnabled(true);
+    if (!file) return;
 
     const reader = new FileReader();
     reader.onload = async (e) => {
+        if (generation !== fileSelectionGeneration) return;
         try {
-            parsedFirmware = parseIntelHex(e.target.result);
-            log(`HEX file loaded: ${parsedFirmware.size} bytes, start: 0x${parsedFirmware.startAddress.toString(16)}`, 'success');
+            const firmware = parseIntelHex(e.target.result);
+            const hash = await calculateSHA256(firmware.data);
+            if (generation !== fileSelectionGeneration) return;
 
-            // Calculate hash and display file info
-            const hash = await calculateSHA256(parsedFirmware.data);
-
+            parsedFirmware = firmware;
+            log(`HEX file loaded: ${firmware.size} bytes, start: 0x${firmware.startAddress.toString(16)}`, 'success');
             dom.fileName.textContent = file.name;
             dom.fileHash.textContent = hash;
-            dom.fileSize.textContent = `${formatFileSize(file.size)} (${formatFileSize(parsedFirmware.size)} actual)`;
+            dom.fileSize.textContent = `${formatFileSize(file.size)} (${formatFileSize(firmware.size)} actual)`;
 
             updateStepPreview();
-            if (dom.targetSelect.value) {
-                setButtonsEnabled(true);
-            }
+            setButtonsEnabled(true);
         } catch (error) {
+            if (generation !== fileSelectionGeneration) return;
             log(`HEX parse error: ${error.message}`, 'error');
             clearFileInfo();
-            // Flash is disabled internally via missing firmware, but Recover stays
-            // available when a recover-capable target is selected.
+            updateStepPreview();
             setButtonsEnabled(true);
         }
     };
     reader.onerror = () => {
+        if (generation !== fileSelectionGeneration) return;
         log(`Failed to read file: ${file.name}`, 'error');
         clearFileInfo();
+        updateStepPreview();
         setButtonsEnabled(true);
     };
     reader.readAsText(file);

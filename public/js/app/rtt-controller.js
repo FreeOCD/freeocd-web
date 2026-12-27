@@ -31,6 +31,7 @@ export function createRttController(ctx) {
     const { dom, targetManager, stateManager } = ctx;
 
     let session = null;
+    let connection = null;
     let rttProcessor = null;
     let rttHandler = null;
     let terminal = null;
@@ -83,35 +84,41 @@ export function createRttController(ctx) {
     // -------------------------------------------------------------------------
 
     async function connectRtt() {
-        if (!operationLock.tryAcquire('RTT', 'connectRtt')) {
+        if (connection) return;
+        const lease = operationLock.tryAcquire('RTT');
+        if (!lease) {
             log(`Cannot connect RTT: ${operationLock.getCurrentLock()} operation is in progress`, 'warning');
             return;
         }
 
-        if (stateManager.getState().isRttConnected) {
-            operationLock.release('RTT');
-            return;
-        }
+        const pendingSession = new ConnectionSession();
+        const attempt = { lease, pendingSession, finalizing: null };
+        connection = attempt;
 
         try {
+            ctx.setButtonsEnabled(false);
             log('=== RTT Connection ===', 'info');
             ctx.updateStatus('Selecting device for RTT...', false, true, 'Connecting RTT');
 
-            session = new ConnectionSession();
-            await session.open(targetManager.getUsbFilters(), ctx.getSelectDeviceOptions());
+            await pendingSession.open(targetManager.getUsbFilters(), ctx.getSelectDeviceOptions());
+            if (attempt.finalizing) return;
 
-            const deviceName = session.getDeviceName();
+            const deviceName = pendingSession.getDeviceName();
             log(`Device selected: ${deviceName}`, 'success');
 
             // Create CortexM processor for RTT
-            rttProcessor = session.track(new DAPjs.CortexM(session.getTransport()));
-            await withTimeout(rttProcessor.connect(), DAP_CONNECT_TIMEOUT_MS, 'DAP connect');
+            const processor = pendingSession.track(new DAPjs.CortexM(pendingSession.getTransport()));
+            await withTimeout(processor.connect(), DAP_CONNECT_TIMEOUT_MS, 'DAP connect');
+            if (attempt.finalizing) return;
             log('DAP connected for RTT', 'success');
 
             // Halt and reset to ensure clean state
-            await rttProcessor.softReset();
+            await processor.softReset();
+            if (attempt.finalizing) return;
             await sleep(RTT_RESET_SETTLE_MS);
-            await rttProcessor.halt();
+            if (attempt.finalizing) return;
+            await processor.halt();
+            if (attempt.finalizing) return;
 
             // Get RTT settings
             const scanStart = parseInt(dom.rttScanStart.value, 16) || 0x20000000;
@@ -120,19 +127,26 @@ export function createRttController(ctx) {
 
             log(`Scanning for RTT at 0x${scanStart.toString(16)} (range: 0x${scanRange.toString(16)})`, 'info');
 
-            rttHandler = new RTTHandler(rttProcessor, {
+            const handler = new RTTHandler(processor, {
                 scanStartAddress: scanStart,
                 scanRange: scanRange
             });
 
-            const numBufs = await rttHandler.init();
+            const numBufs = await handler.init();
+            if (attempt.finalizing) return;
             if (numBufs < 0) {
                 throw new Error('RTT control block not found');
             }
 
             log(`RTT initialized: ${numBufs} buffers found`, 'success');
 
-            await rttProcessor.resume();
+            await processor.resume();
+            if (attempt.finalizing) return;
+
+            session = pendingSession;
+            attempt.pendingSession = null;
+            rttProcessor = processor;
+            rttHandler = handler;
 
             stateManager.setRttComponents(rttProcessor, rttHandler);
 
@@ -140,11 +154,6 @@ export function createRttController(ctx) {
                 terminal.enable();
                 terminal.focus();
             }
-
-            // StateManager polling monitors connection health at a fixed 1s
-            // interval; RTT data polling below uses the user-configurable one.
-            stateManager.startPolling();
-            startRttDataPolling();
 
             stateManager.setRttConnected(true);
             stateManager.setDeviceConnected(true);
@@ -156,54 +165,54 @@ export function createRttController(ctx) {
 
             log('=== RTT Connected Successfully ===', 'success');
 
+            stateManager.startPolling();
+            startRttDataPolling();
         } catch (error) {
-            log(`RTT connection error: ${error.message}`, 'error');
-            ctx.updateStatus('RTT connection failed', false, false);
-            await cleanupRtt();
-            operationLock.release('RTT');
+            if (!attempt.finalizing) {
+                log(`RTT connection error: ${error.message}`, 'error');
+                await finalizeRtt(attempt, 'RTT connection failed');
+            }
         }
     }
 
     async function disconnectRtt() {
-        if (!stateManager.getState().isRttConnected) {
-            return;
-        }
-
-        log('Disconnecting RTT...', 'info');
-
-        stateManager.stopPolling();
-        stopRttDataPolling();
-
-        await cleanupRtt();
-
-        stateManager.setRttConnected(false);
-        stateManager.setDeviceConnected(false);
-
-        operationLock.release('RTT');
-
-        ctx.updateStatus('RTT Disconnected', false, false);
-        ctx.setButtonsEnabled(true);
-
-        log('RTT disconnected', 'success');
+        if (!connection || !session) return;
+        await finalizeRtt(connection, 'RTT Disconnected');
     }
 
-    async function cleanupRtt() {
-        stopRttDataPolling();
-        stateManager.stopPolling();
+    function finalizeRtt(attempt, status) {
+        if (attempt.finalizing) return attempt.finalizing;
 
-        rttProcessor = null;
-        rttHandler = null;
+        attempt.finalizing = Promise.resolve().then(async () => {
+            stopRttDataPolling();
+            stateManager.stopPolling();
+            terminal?.disable();
 
-        if (session) {
-            await session.dispose();
+            const disposingSession = session ?? attempt.pendingSession;
             session = null;
-        }
+            attempt.pendingSession = null;
+            rttProcessor = null;
+            rttHandler = null;
+            stateManager.setRttComponents(null, null);
+            stateManager.setRttConnected(false);
+            stateManager.setDeviceConnected(false);
 
-        stateManager.setRttComponents(null, null);
+            try {
+                await disposingSession.dispose();
+            } finally {
+                operationLock.release('RTT', attempt.lease);
+                connection = null;
+                ctx.updateStatus(status, false, false);
+                ctx.setButtonsEnabled(true);
+                ctx.updateUtilityButtons();
+            }
+        });
+        ctx.updateUtilityButtons();
+        return attempt.finalizing;
+    }
 
-        if (terminal) {
-            terminal.disable();
-        }
+    function handleHealthFailure() {
+        if (connection) return finalizeRtt(connection, 'RTT connection lost');
     }
 
     /**
@@ -213,15 +222,11 @@ export function createRttController(ctx) {
      * @param {USBDevice} usbDevice - Device from the 'disconnect' event
      */
     async function handleUsbDisconnect(usbDevice) {
-        if (!session || !session.ownsDevice(usbDevice)) {
+        if (!(session ?? connection?.pendingSession)?.ownsDevice(usbDevice)) {
             return;
         }
         log('USB device disconnected', 'warning');
-        if (stateManager.getState().isRttConnected) {
-            await disconnectRtt();
-        } else {
-            await cleanupRtt();
-        }
+        await finalizeRtt(connection, 'RTT Disconnected');
     }
 
     // -------------------------------------------------------------------------
@@ -244,6 +249,7 @@ export function createRttController(ctx) {
                 try {
                     if (rttHandler && stateManager.getState().isRttConnected) {
                         const data = await rttHandler.read(0);
+                        if (signal.aborted) return;
                         if (data.length > 0) {
                             const text = new TextDecoder().decode(data);
                             if (terminal) {
@@ -447,8 +453,9 @@ export function createRttController(ctx) {
         initTerminal,
         connectRtt,
         disconnectRtt,
-        cleanupRtt,
+        handleHealthFailure,
         handleUsbDisconnect,
+        isTransitioning: () => connection !== null && (!session || !!connection.finalizing),
         hasProcessor: () => rttProcessor !== null,
         performSoftReset,
         performHardReset,

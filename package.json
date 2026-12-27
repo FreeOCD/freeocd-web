@@ -4,7 +4,11 @@
   "private": true,
   "description": "FreeOCD WebDebugger - A browser-based open-source debugger for ARM microcontrollers",
   "license": "BSD-3-Clause",
+  "engines": {
+    "node": "^22.13.0 || ^24.0.0 || >=26.0.0"
+  },
   "scripts": {
+    "build": "npm --prefix vendor/dapjs run build && node scripts/stage-dapjs.js && npm run test:dapjs && npm run lint:static -- --with-lib",
     "lint": "eslint",
     "lint:html": "htmlhint 'public/**/*.html'",
     "lint:json": "node scripts/validate-json.js",

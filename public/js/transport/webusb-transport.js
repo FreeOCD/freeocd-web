@@ -49,6 +49,9 @@ export class WebUSBTransport extends TransportInterface {
      *                 (the latter only when `skipProbeCheck` is false).
      */
     async selectDevice(usbFilters, options = {}) {
+        if (!WebUSBTransport.isSupported()) {
+            throw new Error('WebUSB is not supported in this browser.');
+        }
         const skipProbeCheck = !!options.skipProbeCheck;
 
         // With skipProbeCheck we pass an empty filters array so that
@@ -128,6 +131,6 @@ export class WebUSBTransport extends TransportInterface {
      * @returns {boolean} True if navigator.usb is available
      */
     static isSupported() {
-        return !!navigator.usb;
+        return typeof navigator !== 'undefined' && !!navigator.usb;
     }
 }

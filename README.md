@@ -47,7 +47,7 @@ site over HTTPS or on localhost so the browser can use WebUSB.
 - A CMSIS-DAP compatible debug probe
 
 **For Local Development:**
-- [Node.js](https://nodejs.org/) (v26 recommended; v20.19+ or v22.13+ minimum) — for linting and building DAP.js
+- [Node.js](https://nodejs.org/) (`^22.13.0 || ^24.0.0 || >=26.0.0`; v26 recommended) — for linting, tests, and building DAP.js. CI builds DAP.js on Node 24 and 26; releases use Node 26.
 - Python 3 — for running local HTTP server
 
 ### Clone & Build
@@ -55,10 +55,9 @@ site over HTTPS or on localhost so the browser can use WebUSB.
 ```console
 $ git clone --recurse-submodules https://github.com/FreeOCD/freeocd-web.git
 $ cd freeocd-web
-$ cd vendor/dapjs && npm install && npm run build && cd ../..
-$ mkdir -p public/lib
-$ cp vendor/dapjs/dist/dap.umd.js public/lib/dap.umd.js
-$ cp vendor/dapjs/LICENSE public/lib/dapjs-LICENSE.txt
+$ npm ci
+$ npm --prefix vendor/dapjs ci
+$ npm run build
 ```
 
 ### Run Locally
@@ -85,7 +84,7 @@ Open `http://localhost:8000` in Chrome or Edge.
 2. Click **Connect RTT** to establish RTT connection
 3. Use the terminal to send commands and view output
 4. Click **Disconnect RTT** to close the connection
-5. Note: RTT connection is automatically disconnected during Flash/Recover operations; reconnect it manually after completion
+5. Disconnect RTT before using Flash or Recover, then reconnect manually after completion
 
 ## Supported Browsers
 

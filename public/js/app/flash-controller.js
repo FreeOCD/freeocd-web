@@ -1,5 +1,5 @@
 // Flash / Recover controller.
-// Both operations share the same orchestration (lock, RTT teardown, connect,
+// Both operations share the same orchestration (lock, connect,
 // mass erase, reset, cleanup); runOperation() implements it once and the
 // flash-specific middle steps are injected as a callback.
 
@@ -31,7 +31,6 @@ export const RECOVER_STEPS = ['🔌 Connect', '🗑️ Mass Erase', '🔄 Reset'
  *   - dom {object} - DOM references (verifyCheckbox)
  *   - targetManager {TargetManager}
  *   - stateManager {StateManager}
- *   - rttController {object} - For disconnecting RTT before an operation
  *   - getSelectDeviceOptions {function}
  *   - getParsedFirmware {function}
  *   - updateStatus {function}
@@ -39,24 +38,26 @@ export const RECOVER_STEPS = ['🔌 Connect', '🗑️ Mass Erase', '🔄 Reset'
  * @returns {object} Controller API: { runFlash, runRecover }
  */
 export function createFlashController(ctx) {
-    const { targetManager, stateManager, rttController } = ctx;
+    const { targetManager, stateManager } = ctx;
 
     /**
      * Shared runner for Flash and Recover.
      *
-     * Sequence: acquire lock -> disconnect RTT -> connect -> mass erase ->
+     * Sequence: acquire lock -> connect -> mass erase ->
      * [middle steps] -> reset -> disconnect -> cleanup.
      * @param {object} config - Operation configuration
      * @param {string} config.type - 'FLASH' or 'RECOVER' (lock type)
      * @param {string} config.title - Log banner title
      * @param {Array<string>} config.steps - Step names for the progress UI
+     * @param {object} [config.firmware] - Parsed firmware to validate before connecting
      * @param {function} [config.middle] - Optional async callback executed
      *   between mass erase and reset. Receives ({ handler, dap, session,
      *   stepper }) and must return the DAP instance to use for the remaining
      *   steps (it may create a fresh one).
      */
-    async function runOperation({ type, title, steps, middle }) {
-        if (!operationLock.tryAcquire(type, `run${title}`)) {
+    async function runOperation({ type, title, steps, firmware, middle }) {
+        const lease = operationLock.tryAcquire(type);
+        if (!lease) {
             log(`Cannot start ${title}: ${operationLock.getCurrentLock()} operation is in progress`, 'warning');
             return;
         }
@@ -66,17 +67,6 @@ export function createFlashController(ctx) {
             log('Clearing previous operation progress...', 'info');
             cancelScheduledStepReset();
             resetStepProgress();
-        }
-
-        // Disconnect RTT if connected
-        const wasRttConnected = stateManager.getState().isRttConnected;
-        if (wasRttConnected) {
-            log(`RTT is connected, disconnecting for ${title.toLowerCase()} operation...`, 'info');
-            await rttController.disconnectRtt();
-            if (!operationLock.tryAcquire(type, `run${title}`)) {
-                log(`Cannot start ${title}: ${operationLock.getCurrentLock()} operation is in progress`, 'warning');
-                return;
-            }
         }
 
         // Stop StateManager polling during the operation
@@ -104,6 +94,11 @@ export function createFlashController(ctx) {
             stepper.begin();
             log(`=== ${title} Operation ===`, 'info');
 
+            const handler = targetManager.createHandler(log);
+            if (firmware) {
+                handler.validateFirmware(firmware.data, firmware.startAddress);
+            }
+
             ctx.updateStatus('Selecting device...', false, true, 'Connecting');
             await session.open(targetManager.getUsbFilters(), ctx.getSelectDeviceOptions());
 
@@ -111,7 +106,6 @@ export function createFlashController(ctx) {
             log(`Device selected: ${deviceName}`, 'success');
             ctx.updateStatus(`Connected: ${deviceName}`, true, true, 'Mass Erasing');
 
-            const handler = targetManager.createHandler(log);
             dap = session.track(new DAPjs.ADI(session.getTransport()));
             await withTimeout(dap.connect(), DAP_CONNECT_TIMEOUT_MS, 'DAP connect');
             log('DAP connected', 'success');
@@ -137,11 +131,6 @@ export function createFlashController(ctx) {
             ctx.updateStatus('Operation completed', true, false);
             log(`=== ${title} Completed Successfully ===`, 'success');
 
-            // Notify user to manually reconnect RTT if it was connected before
-            if (wasRttConnected) {
-                log(`RTT was disconnected for ${title.toLowerCase()} operation. Click "Connect RTT" to reconnect.`, 'info');
-            }
-
         } catch (error) {
             log(`Error: ${error.message}`, 'error');
             failStep(stepIdx);
@@ -149,9 +138,8 @@ export function createFlashController(ctx) {
         } finally {
             await session.dispose();
 
+            operationLock.release(type, lease);
             ctx.setButtonsEnabled(true);
-
-            operationLock.release(type);
 
             // Ensure StateManager is properly cleaned up
             stateManager.setRttConnected(false);
@@ -177,6 +165,7 @@ export function createFlashController(ctx) {
             type: 'FLASH',
             title: 'Flash',
             steps,
+            firmware: parsedFirmware,
             middle: async ({ handler, dap, session, stepper }) => {
                 log(`Firmware: ${parsedFirmware.size} bytes at 0x${parsedFirmware.startAddress.toString(16)}`, 'info');
 

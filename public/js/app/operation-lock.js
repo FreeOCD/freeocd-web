@@ -6,36 +6,30 @@
 export class OperationLock {
     constructor() {
         this._currentLock = null; // null, 'FLASH', 'RECOVER', 'RTT'
-        this._lockOwner = null; // Description of who holds the lock
+        this._lease = null;
     }
 
     /**
      * Try to acquire a lock
      * @param {string} operationType - 'FLASH', 'RECOVER', or 'RTT'
-     * @param {string} owner - Description of who is acquiring the lock
-     * @returns {boolean} True if acquired (or already held by the same type)
+     * @returns {symbol|null} Lease if acquired
      */
-    tryAcquire(operationType, owner) {
-        if (this._currentLock === null) {
-            this._currentLock = operationType;
-            this._lockOwner = owner;
-            return true;
-        }
-        // Same operation can re-acquire (idempotent)
-        if (this._currentLock === operationType) {
-            return true;
-        }
-        return false;
+    tryAcquire(operationType) {
+        if (this.isAnyLocked()) return null;
+        this._currentLock = operationType;
+        this._lease = Symbol(operationType);
+        return this._lease;
     }
 
     /**
      * Release the lock if held by the given operation type
      * @param {string} operationType - Operation type that acquired the lock
+     * @param {symbol} lease - Lease returned when acquiring the lock
      */
-    release(operationType) {
-        if (this._currentLock === operationType) {
+    release(operationType, lease) {
+        if (this._lease !== null && this._currentLock === operationType && this._lease === lease) {
             this._currentLock = null;
-            this._lockOwner = null;
+            this._lease = null;
         }
     }
 
