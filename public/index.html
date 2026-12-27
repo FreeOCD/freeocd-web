@@ -49,18 +49,25 @@
         </div>
 
         <p class="warning-box hidden" id="probeFiltersWarning" role="alert">Probe filters could not be loaded. Reload to retry. Connect without filters only if you know the probe is compatible, by enabling the unknown-probe option below.</p>
+        <div class="checkbox-group" id="skipProbeCheckRow">
+            <input type="checkbox" id="skipProbeCheckCheckbox">
+            <label for="skipProbeCheckCheckbox">Disable probe identification checks (use unknown probe)</label>
+        </div>
+        <div class="warning-box hidden" id="unknownProbeWarning">
+            <p>⚠️ <strong>Probe identification checks are disabled.</strong> The WebUSB chooser will list every connected USB device (no VID filter), and the CMSIS-DAP USB Product String check will be skipped. Selecting a non-CMSIS-DAP device may cause connection errors or, in the worst case, damage your hardware. Only use this when you know your probe is CMSIS-DAP compatible but is not listed in <code>probe-filters.json</code>.</p>
+        </div>
 
         <!-- Flasher Section -->
         <div class="section" id="flasherSection">
             <h2 class="section-title">⚡ Flasher</h2>
             
             <div class="card">
-                <div class="step-preview">
+                <div class="step-preview" id="firmwarePicker">
                     <h4>Select a firmware file</h4>
                     <input type="file" id="hexFile" accept=".hex" disabled>
                 </div>
                 <div class="form-group-inline">
-                    <div class="form-group-file form-group-file-with-border">
+                    <div class="form-group-file form-group-file-with-border" id="firmwareDetails">
                         <div class="file-info" id="fileInfo">
                             <div class="file-info-item">
                                 <span class="file-info-label">File Name:</span>
@@ -86,17 +93,8 @@
                                 <input type="checkbox" id="verifyCheckbox" checked>
                                 <label for="verifyCheckbox">Verify after flashing</label>
                             </div>
-                            <div class="checkbox-group" id="skipProbeCheckRow">
-                                <input type="checkbox" id="skipProbeCheckCheckbox">
-                                <label for="skipProbeCheckCheckbox">Disable probe identification checks (use unknown probe)</label>
-                            </div>
                         </div>
                     </div>
-                </div>
-
-                <!-- Warning shown when probe identification checks are disabled -->
-                <div class="warning-box hidden" id="unknownProbeWarning">
-                    <p>⚠️ <strong>Probe identification checks are disabled.</strong> The WebUSB chooser will list every connected USB device (no VID filter), and the CMSIS-DAP USB Product String check will be skipped. Selecting a non-CMSIS-DAP device may cause connection errors or, in the worst case, damage your hardware. Only use this when you know your probe is CMSIS-DAP compatible but is not listed in <code>probe-filters.json</code>.</p>
                 </div>
 
                 <!-- Step preview (shown before execution) -->
@@ -251,7 +249,7 @@
                     <input type="checkbox" id="autoScrollCheckbox" checked>
                     <label for="autoScrollCheckbox">Auto-scroll</label>
                 </div>
-                <div id="log"></div>
+                <div id="log" role="log" aria-live="off"></div>
             </div>
         </div>
     </div>
@@ -260,7 +258,7 @@
     <div class="status-bar" id="statusBar">
         <div class="status-bar-left">
             <span class="status-indicator status-disconnected" id="statusIndicator"></span>
-            <span id="deviceStatus">No device connected</span>
+            <span id="deviceStatus" role="status" aria-live="polite">No device connected</span>
         </div>
     </div>
 

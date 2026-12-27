@@ -17,7 +17,8 @@ import { operationLock } from './operation-lock.js';
 import { ConnectionSession } from './connection-session.js';
 
 const MAX_POLL_BACKOFF_MS = 2000;
-const MAX_MEMORY_READ_LENGTH = 4096;
+const MAX_MEMORY_ACCESS_LENGTH = 4096;
+const CONNECT_STAGE_DRAIN_TIMEOUT_MS = 250;
 
 function createDapQueue(timeoutMs, onTimeout) {
     const pending = [];
@@ -76,6 +77,31 @@ function parseMemoryAccess(addressText, length) {
     return address;
 }
 
+function runConnectStage(attempt, run, timeoutMs, label) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const stage = { controller, settled: null };
+    attempt.connectStage = stage;
+    let onAbort;
+    const cancelled = new Promise((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener('abort', onAbort, { once: true });
+    });
+    const task = Promise.resolve().then(() => {
+        signal.throwIfAborted();
+        return run(signal);
+    }).finally(() => {
+        attempt.connectStage = null;
+    });
+    stage.settled = task.then(() => {}, () => {});
+    return withTimeout(Promise.race([task, cancelled]), timeoutMs, label)
+        .catch(error => {
+            controller.abort(error);
+            throw error;
+        })
+        .finally(() => signal.removeEventListener('abort', onAbort));
+}
+
 /**
  * Create the RTT controller
  * @param {object} ctx - Dependencies injected by main.js:
@@ -88,7 +114,10 @@ function parseMemoryAccess(addressText, length) {
  *   - updateUtilityButtons {function} - Utility button gating
  * @returns {object} Controller API
  */
-export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
+export function createRttController(ctx, {
+    operationTimeoutMs = 5000,
+    connectStageTimeoutMs = DAP_CONNECT_TIMEOUT_MS
+} = {}) {
     const { dom, targetManager, stateManager } = ctx;
 
     let session = null;
@@ -165,7 +194,10 @@ export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
         }
 
         const transportAbort = new AbortController();
-        const pendingSession = new ConnectionSession(transportAbort.signal);
+        const pendingSession = new ConnectionSession(transportAbort.signal, {
+            // An issued command can finish reading its reply, but no new command may start.
+            beforeWrite: () => attempt.connectStage?.controller.signal.throwIfAborted()
+        });
         const dapQueue = createDapQueue(operationTimeoutMs, error => {
             if (connection !== attempt || attempt.finalizing) return;
             transportAbort.abort(error);
@@ -173,7 +205,8 @@ export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
             finalizeRtt(attempt, 'RTT operation timed out')
                 .catch(error => log(`RTT cleanup failed: ${error.message}`, 'error'));
         });
-        const attempt = { lease, pendingSession, transportAbort, dapQueue, finalizing: null, resumeTarget: null, streamGeneration: 0 };
+        const attempt = { lease, pendingSession, transportAbort, dapQueue, finalizing: null, resumeTarget: null, connectStage: null,
+            canCancel: false, resetting: false, streamGeneration: 0 };
         connection = attempt;
 
         try {
@@ -193,8 +226,9 @@ export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
             if (attempt.finalizing) return;
             log('DAP connected for RTT', 'success');
 
-            // Halt and reset to ensure clean state
-            await processor.softReset();
+            attempt.canCancel = true;
+            ctx.updateUtilityButtons();
+            await runConnectStage(attempt, () => processor.softReset(), connectStageTimeoutMs, 'RTT initial soft reset');
             if (attempt.finalizing) return;
             await sleep(RTT_RESET_SETTLE_MS);
             if (attempt.finalizing) return;
@@ -216,7 +250,8 @@ export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
                 withTimeout(processor.resume(), DAP_DISCONNECT_TIMEOUT_MS, 'RTT resume'));
             await halting;
             if (attempt.finalizing) return;
-            const numBufs = await handler.init(attempt.dapQueue.signal);
+            const numBufs = await runConnectStage(attempt, signal => handler.init({ signal }),
+                connectStageTimeoutMs, 'RTT initial scan');
             if (attempt.finalizing) return;
             if (numBufs < 0) {
                 throw new Error('RTT control block not found');
@@ -269,6 +304,8 @@ export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
 
         stopRttDataPolling();
         stateManager.stopPolling();
+        const stage = attempt.connectStage;
+        stage?.controller.abort();
         const draining = attempt.dapQueue.close();
         if (attempt.transportAbort.signal.aborted) attempt.dapQueue.abandonActive();
         attempt.finalizing = Promise.resolve().then(async () => {
@@ -284,7 +321,15 @@ export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
             stateManager.setDeviceConnected(false);
 
             try {
-                if (attempt.resumeTarget) {
+                if (stage) {
+                    try {
+                        await withTimeout(stage.settled, CONNECT_STAGE_DRAIN_TIMEOUT_MS, 'RTT connect stage drain');
+                    } catch (error) {
+                        attempt.transportAbort.abort(error);
+                        log(attempt.resumeTarget ? `${error.message}; target resume was skipped` : error.message, 'warning');
+                    }
+                }
+                if (attempt.resumeTarget && !attempt.transportAbort.signal.aborted) {
                     try {
                         await attempt.resumeTarget();
                     } catch (error) {
@@ -445,7 +490,7 @@ export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
     }
 
     function resetAndRescan(name, method) {
-        return withRttConnection(name, async (processor, log, signal) => {
+        const reset = withRttConnection(name, async (processor, log, signal) => {
             const attempt = connection;
             const handler = rttHandler;
             attempt.streamGeneration++;
@@ -457,7 +502,7 @@ export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
                 await processor[method]();
                 await sleep(RTT_RESET_SETTLE_MS);
                 signal.throwIfAborted();
-                if (await handler.init(signal) < 0) throw new Error('RTT control block not found after reset');
+                if (await handler.init({ signal }) < 0) throw new Error('RTT control block not found after reset');
                 signal.throwIfAborted();
                 terminal?.enable(handler.hasDownChannel());
                 startRttDataPolling(attempt);
@@ -470,6 +515,19 @@ export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
                 }
             }
         });
+        return async () => {
+            const attempt = connection;
+            if (!stateManager.getState().isRttConnected || !attempt || attempt.finalizing) return reset();
+            if (attempt.resetting) return;
+            attempt.resetting = true;
+            ctx.updateUtilityButtons();
+            try {
+                await reset();
+            } finally {
+                attempt.resetting = false;
+                if (connection === attempt) ctx.updateUtilityButtons();
+            }
+        };
     }
 
     const performSoftReset = resetAndRescan('Soft reset', 'softReset');
@@ -525,7 +583,7 @@ export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
     function readMemoryInputs() {
         const lengthText = dom.memReadLength.value;
         const length = Number(lengthText);
-        if (!/^\d+$/.test(lengthText) || length < 1 || length > MAX_MEMORY_READ_LENGTH) {
+        if (!/^\d+$/.test(lengthText) || length < 1 || length > MAX_MEMORY_ACCESS_LENGTH) {
             log('Invalid length (must be 1-4096)', 'error');
             return;
         }
@@ -537,10 +595,12 @@ export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
         log(`Reading memory at 0x${address.toString(16)} (${length} bytes)...`, 'info');
         const data = await processor.readBytes(address, length);
 
-        const hexString = Array.from(data)
-            .map(b => b.toString(16).padStart(2, '0').toUpperCase())
-            .join(' ');
-        log(`Memory data: ${hexString}`, 'success');
+        for (let offset = 0; offset < data.length; offset += 16) {
+            const hex = Array.from(data.subarray(offset, offset + 16), byte =>
+                byte.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+            const lineAddress = (address + offset).toString(16).padStart(8, '0').toUpperCase();
+            log(`0x${lineAddress}: ${hex}`, 'success');
+        }
     }, readMemoryInputs);
 
     function writeMemoryInputs() {
@@ -553,6 +613,10 @@ export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
 
         // Parse hex data (space-separated)
         const tokens = dataStr.split(/\s+/);
+        if (tokens.length > MAX_MEMORY_ACCESS_LENGTH) {
+            log('Invalid length (must be 1-4096)', 'error');
+            return;
+        }
         if (tokens.some(token => !/^(?:0x)?[0-9a-f]{1,2}$/i.test(token))) {
             log('Invalid hex data', 'error');
             return;
@@ -562,23 +626,44 @@ export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
         return { address, hexBytes };
     }
 
-    const writeMemory = withRttConnection('Write memory', async (processor, log, signal, { address, hexBytes }) => {
-        log(`Writing ${hexBytes.length} bytes to 0x${address.toString(16)}...`, 'info');
+    const writeMemory = withRttConnection('Write memory', async (processor, report, signal, { address, hexBytes }) => {
+        report(`Writing ${hexBytes.length} bytes to 0x${address.toString(16)}...`, 'info');
 
-        for (let i = 0; i < hexBytes.length; i++) {
-            signal.throwIfAborted();
-            await processor.writeMem8(address + i, hexBytes[i]);
+        let confirmed = 0;
+        const reportInterrupted = () => log(
+            `Memory write interrupted: ${confirmed}/${hexBytes.length} bytes confirmed written; last transfer status is uncertain.`,
+            'warning'
+        );
+        signal.addEventListener('abort', reportInterrupted, { once: true });
+        try {
+            for (const byte of hexBytes) {
+                signal.throwIfAborted();
+                await processor.writeMem8(address + confirmed, byte);
+                signal.throwIfAborted();
+                confirmed++;
+            }
+        } catch (error) {
+            if (!signal.aborted) reportInterrupted();
+            throw error;
+        } finally {
+            signal.removeEventListener('abort', reportInterrupted);
         }
 
-        log('Memory write completed', 'success');
+        report('Memory write completed', 'success');
     }, writeMemoryInputs);
 
     function readSwjPinInputs() {
-        const pinOutput = parseInt(dom.swjPinOutput.value, 16);
-        const pinSelect = parseInt(dom.swjPinSelect.value, 16);
-        const pinWait = parseInt(dom.swjPinWait.value);
+        const output = dom.swjPinOutput.value;
+        const select = dom.swjPinSelect.value;
+        const wait = dom.swjPinWait.value;
+        const hexByte = /^(?:0x)?[0-9a-f]+$/i;
+        const pinOutput = parseInt(output, 16);
+        const pinSelect = parseInt(select, 16);
+        const pinWait = Number(wait);
 
-        if (isNaN(pinOutput) || isNaN(pinSelect) || isNaN(pinWait)) {
+        if (!hexByte.test(output) || pinOutput > 0xFF ||
+            !hexByte.test(select) || pinSelect > 0xFF ||
+            !/^\d+$/.test(wait) || pinWait > 3_000_000) {
             log('Invalid pin values', 'error');
             return;
         }
@@ -593,9 +678,10 @@ export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
     }, readSwjPinInputs);
 
     function readSwjClockInput() {
-        const clock = parseInt(dom.swjClock.value);
+        const value = dom.swjClock.value;
+        const clock = Number(value);
 
-        if (isNaN(clock) || clock <= 0) {
+        if (!/^\d+$/.test(value) || clock < 1 || clock > 0xFFFFFFFF) {
             log('Invalid clock frequency', 'error');
             return;
         }
@@ -615,6 +701,8 @@ export function createRttController(ctx, { operationTimeoutMs = 5000 } = {}) {
         handleHealthFailure,
         handleUsbDisconnect,
         isTransitioning: () => connection !== null && (!session || !!connection.finalizing),
+        canCancelConnect: () => !!connection?.canCancel && !session && !connection.finalizing,
+        isResetting: () => !!connection?.resetting,
         hasProcessor: () => rttProcessor !== null,
         performSoftReset,
         performHardReset,

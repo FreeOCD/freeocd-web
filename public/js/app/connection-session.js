@@ -13,8 +13,9 @@ async function closeUsb(transport) {
 }
 
 export class ConnectionSession {
-    constructor(signal) {
+    constructor(signal, { beforeWrite } = {}) {
         this._signal = signal;
+        this._beforeWrite = beforeWrite;
         this._transport = null;
         this._dapTransport = null;
         this._openingTransport = false;
@@ -68,6 +69,7 @@ export class ConnectionSession {
             },
             async write(data) {
                 assertUsable();
+                session._beforeWrite?.();
                 await transport.write(data);
                 assertUsable();
             },
