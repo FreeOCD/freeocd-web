@@ -70,12 +70,13 @@ export function parseIntelHex(hexString) {
         if (checksum !== bytes[bytes.length - 1]) {
             throw new Error(`Checksum error in HEX file at line ${lineNumber}`);
         }
+        if (foundEof) {
+            const kind = recordType === 0x00 ? 'Data' : 'Record';
+            throw new Error(`${kind} after EOF in HEX file at line ${lineNumber}`);
+        }
 
         switch (recordType) {
             case 0x00: { // Data record
-                if (foundEof) {
-                    throw new Error(`Data after EOF in HEX file at line ${lineNumber}`);
-                }
                 if (byteCount > 0) {
                     const fullAddress = extendedAddress + address;
                     if (fullAddress + byteCount > 0x100000000) {
@@ -88,21 +89,21 @@ export function parseIntelHex(hexString) {
                 break;
             }
             case 0x01: // End of file
-                if (address !== 0 || byteCount !== 0 || foundEof) {
+                if (address !== 0 || byteCount !== 0) {
                     throw new Error(`Invalid EOF record in HEX file at line ${lineNumber}`);
                 }
                 foundEof = true;
                 break;
 
             case 0x02: // Extended segment address
-                if (byteCount !== 2) {
+                if (address !== 0 || byteCount !== 2) {
                     throw new Error(`Invalid extended segment address record at line ${lineNumber}`);
                 }
                 extendedAddress = ((recordData[0] << 8) | recordData[1]) << 4;
                 break;
 
             case 0x04: // Extended linear address
-                if (byteCount !== 2) {
+                if (address !== 0 || byteCount !== 2) {
                     throw new Error(`Invalid extended linear address record at line ${lineNumber}`);
                 }
                 extendedAddress = (((recordData[0] << 8) | recordData[1]) << 16) >>> 0;
@@ -110,6 +111,9 @@ export function parseIntelHex(hexString) {
 
             case 0x03: // Start segment address
             case 0x05: // Start linear address
+                if (address !== 0 || byteCount !== 4) {
+                    throw new Error(`Invalid start address record in HEX file at line ${lineNumber}`);
+                }
                 // Ignore start address records
                 break;
 

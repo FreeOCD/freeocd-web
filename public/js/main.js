@@ -189,6 +189,9 @@ function setButtonsEnabled(enabled) {
     const hasTarget = targetManager.currentTarget?.id === dom.targetSelect.value;
     const hasFirmware = parsedFirmware !== null;
     const canSelect = canSelectProbe();
+    const hasTargets = targetManager.targets.length > 0;
+    dom.targetSelect.disabled = !hasTargets || currentLock !== null;
+    dom.hexFile.disabled = !hasTargets || currentLock === 'FLASH' || currentLock === 'RECOVER';
 
     // Flash requires both a target and a firmware file.
     dom.btnFlash.disabled = !enabled || !canSelect || !hasTarget || !hasFirmware
@@ -201,8 +204,10 @@ function setButtonsEnabled(enabled) {
 }
 
 function updateRttButton(currentLock) {
+    const isConnected = stateManager.getState().isRttConnected;
+    dom.rttSection.classList.toggle('hidden', !isConnected && !targetManager.hasCapability('rtt'));
     dom.rttConnectBtn.disabled = !WebUSBTransport.isSupported() || rttController.isTransitioning()
-        || (!stateManager.getState().isRttConnected && !canSelectProbe())
+        || (!isConnected && !canSelectProbe())
         || currentLock === 'FLASH' || currentLock === 'RECOVER';
 }
 
@@ -281,7 +286,6 @@ function applyCapabilityGates() {
     const hasFlash = targetManager.hasCapability('flash');
     const hasRecover = targetManager.hasCapability('recover');
     const hasVerify = targetManager.hasCapability('verify');
-    const hasRtt = targetManager.hasCapability('rtt');
 
     // All four DOM references are looked up at import time; they may be null if
     // the HTML is restructured, so guard each access consistently.
@@ -294,9 +298,7 @@ function applyCapabilityGates() {
     if (dom.verifyRow) {
         dom.verifyRow.classList.toggle('hidden', !hasVerify);
     }
-    if (dom.rttSection) {
-        dom.rttSection.classList.toggle('hidden', !hasRtt);
-    }
+    updateRttButton(operationLock.getCurrentLock());
 }
 
 function updateStepPreview() {
@@ -436,6 +438,7 @@ function clearFileInfo() {
 function onFileChange(event) {
     const generation = ++fileSelectionGeneration;
     const file = event.target.files[0];
+    event.target.value = '';
     clearFileInfo();
     updateStepPreview();
     setButtonsEnabled(true);
@@ -575,23 +578,27 @@ async function init() {
 
     window.addEventListener('pagehide', () => {
         flashController.cancelActiveOperation('Page closed');
-        rttController.disconnectRtt();
+        rttController.disconnectRtt().catch(error => log(`RTT cleanup failed: ${error.message}`, 'error'));
     });
 
     // React to physical USB unplug immediately instead of waiting for polling
     if (navigator.usb) {
         navigator.usb.addEventListener('disconnect', (event) => {
-            rttController.handleUsbDisconnect(event.device);
+            rttController.handleUsbDisconnect(event.device).catch(error => log(`RTT disconnect failed: ${error.message}`, 'error'));
             flashController.handleUsbDisconnect(event.device);
         });
     }
 
     // RTT events
     dom.rttConnectBtn.addEventListener('click', async () => {
-        if (stateManager.getState().isRttConnected) {
-            await rttController.disconnectRtt();
-        } else {
-            await rttController.connectRtt();
+        try {
+            if (stateManager.getState().isRttConnected) {
+                await rttController.disconnectRtt();
+            } else {
+                await rttController.connectRtt();
+            }
+        } catch (error) {
+            log(`RTT operation failed: ${error.message}`, 'error');
         }
     });
 
@@ -639,8 +646,7 @@ async function init() {
             option.textContent = `${target.name} — ${target.description}`;
             dom.targetSelect.appendChild(option);
         }
-        dom.targetSelect.disabled = targets.length === 0;
-        dom.hexFile.disabled = targets.length === 0;
+        setButtonsEnabled(false);
         log(`Loaded ${targets.length} target(s)`, 'info');
         if (failedIds.length > 0) {
             log(
@@ -667,4 +673,4 @@ async function init() {
     }
 }
 
-init();
+init().catch(error => log(`Initialization failed: ${error.message}`, 'error'));

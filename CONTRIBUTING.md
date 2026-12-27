@@ -6,7 +6,9 @@ Thank you for your interest in contributing! This document provides guidelines f
 
 ### Prerequisites
 
-- Node.js ^22.13, ^24 or >=26 (CI uses 26) for building DAP.js and running lint and tests
+- Node.js `^22.13.0 || ^24.0.0 || >=26.0.0` (v26 recommended) for building DAP.js and running lint and tests. CI builds DAP.js on Node 24 and 26; releases use Node 26.
+- Python 3 for the local HTTP server
+- On Debian/Ubuntu, native DAP.js dependencies may need `libusb-1.0-0-dev` and `libudev-dev`, as installed by CI.
 - A Chromium-based browser (Chrome or Edge) with WebUSB support
 - A CMSIS-DAP compatible debug probe and target MCU for testing
 
@@ -16,10 +18,8 @@ Thank you for your interest in contributing! This document provides guidelines f
 $ git clone --recurse-submodules https://github.com/FreeOCD/freeocd-web.git
 $ cd freeocd-web
 $ npm ci
-$ cd vendor/dapjs && npm install && npm run build && cd ../..
-$ mkdir -p public/lib
-$ cp vendor/dapjs/dist/dap.umd.js public/lib/dap.umd.js
-$ cp vendor/dapjs/LICENSE public/lib/dapjs-LICENSE.txt
+$ npm --prefix vendor/dapjs ci
+$ npm run build
 $ python3 -m http.server 8000 -d public
 ```
 

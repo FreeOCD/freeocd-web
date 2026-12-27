@@ -28,6 +28,18 @@ function setup({ up = [], down = [] } = {}) {
 }
 
 describe('RTT buffer descriptors', () => {
+    it.each([0x1000, 0x2000])('bounds scan windows and candidate reads at 32-bit addresses (range %i)', async scanRange => {
+        const readBlock = vi.fn(async (start, count) => {
+            const words = new Uint32Array(count);
+            const bytes = new Uint8Array(words.buffer);
+            bytes.set(new TextEncoder().encode('SEGGER RTT'), 0xfffffff4 - start);
+            return words;
+        });
+        const handler = new RTTHandler({ readBlock }, { scanStartAddress: 0xfffff000, scanRange });
+        await expect(handler.init()).resolves.toBe(-1);
+        expect(readBlock.mock.calls).toEqual([[0xfffff000, 1024], [0xfffff800, 512]]);
+    });
+
     it.each([
         { size: 0 },
         { size: 1024 * 1024 + 1 },
@@ -78,6 +90,17 @@ describe('RTT buffer descriptors', () => {
         const handler = new RTTHandler(processor, { scanBlockSize: 32, scanRange: 32 });
         await expect(handler.init()).resolves.toBe(1);
         expect(handler.rttCtrlAddr).toBe(CONTROL + 20);
+    });
+
+    it.each([[30, 1], [29, -1]])('only scans the requested tail when the range is %i bytes', async (scanRange, result) => {
+        const { processor, block } = setup({ up: [{}] });
+        const ram = new ArrayBuffer(80);
+        new Uint8Array(ram).set(new Uint8Array(block, 0, 48), 20);
+        processor.readBlock.mockImplementation(async (address, count) => new Uint32Array(ram, address - CONTROL, count));
+        const handler = new RTTHandler(processor, { scanRange });
+        await expect(handler.init()).resolves.toBe(result);
+        expect(processor.readBlock).toHaveBeenNthCalledWith(1, CONTROL, 8);
+        expect(handler.rttCtrlAddr).toBe(result === 1 ? CONTROL + 20 : null);
     });
 });
 

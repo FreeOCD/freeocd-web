@@ -42,7 +42,7 @@ export class RTTHandler {
      * Initialize RTT by locating the control block in memory
      * @returns {Promise<number>} Number of buffers found, or -1 if not found
      */
-    async init() {
+    async init(signal) {
         this.rttCtrlAddr = null;
         this.numBufUp = 0;
         this.numBufDown = 0;
@@ -51,29 +51,40 @@ export class RTTHandler {
         this.isInitialized = false;
         console.log("Locating RTT control block...");
 
-        for (let offset = 0; offset < this.scanRange; offset += this.scanStride) {
+        const scanEnd = Math.min(this.scanStartAddress + this.scanRange, 0x100000000);
+        for (let offset = 0; this.scanStartAddress + offset < scanEnd; offset += this.scanStride) {
+            signal?.throwIfAborted();
             const windowStart = this.scanStartAddress + offset;
+            const leadingBytes = windowStart % 4;
+            const readStart = windowStart - leadingBytes;
+            const windowEnd = Math.min(readStart + this.scanBlockSize, scanEnd);
+            const wordCount = Math.ceil((windowEnd - readStart) / 4);
             console.log(`Scanning at 0x${windowStart.toString(16)}`);
             try {
-                const words = await this.processor.readBlock(windowStart, this.scanBlockSize / 4);
-                const data = new Uint8Array(words.buffer, words.byteOffset, words.byteLength);
+                const words = await this.processor.readBlock(readStart, wordCount);
+                signal?.throwIfAborted();
+                const bytes = new Uint8Array(words.buffer, words.byteOffset, words.byteLength);
+                const data = bytes.subarray(leadingBytes, windowEnd - readStart);
                 const hex = this.toHexString(data);
                 for (let match = hex.indexOf(this.rttSignature); match !== -1;
                     match = hex.indexOf(this.rttSignature, match + 1)) {
                     if (match % 2 !== 0) continue;
                     const address = windowStart + match / 2;
                     try {
-                        const candidate = await this.parseControlBlock(data.subarray(match / 2), address);
+                        const candidate = await this.parseControlBlock(data.subarray(match / 2), address, signal);
+                        signal?.throwIfAborted();
                         if (!candidate) continue;
                         const { numBufUp, numBufDown, bufUp, bufDown, activeBuffers } = candidate;
                         Object.assign(this, { rttCtrlAddr: address, numBufUp, numBufDown, bufUp, bufDown, isInitialized: true });
                         console.log(`Found at 0x${address.toString(16)}: ${numBufUp} up buffers, ${numBufDown} down buffers`);
                         return activeBuffers;
                     } catch (error) {
+                        signal?.throwIfAborted();
                         console.warn(`Ignoring RTT candidate at 0x${address.toString(16)}:`, error.message);
                     }
                 }
             } catch (error) {
+                signal?.throwIfAborted();
                 console.warn(`Scan error at offset 0x${offset.toString(16)}:`, error.message);
             }
         }
@@ -82,21 +93,27 @@ export class RTTHandler {
         return -1;
     }
 
-    async parseControlBlock(data, address) {
+    async parseControlBlock(data, address, signal) {
         const readCandidate = async (length) => {
             const leadingBytes = address % 4;
-            const words = await this.processor.readBlock(address - leadingBytes, Math.ceil((leadingBytes + length) / 4));
+            const readStart = address - leadingBytes;
+            const wordCount = Math.ceil((leadingBytes + length) / 4);
+            if (readStart + wordCount * 4 > 0x100000000) return null;
+            signal?.throwIfAborted();
+            const words = await this.processor.readBlock(readStart, wordCount);
             return new DataView(words.buffer, words.byteOffset + leadingBytes, words.byteLength - leadingBytes);
         };
         let dv = data.byteLength < 24
             ? await readCandidate(24)
             : new DataView(data.buffer, data.byteOffset, data.byteLength);
+        if (!dv) return null;
         const numBufUp = dv.getUint32(16, true);
         const numBufDown = dv.getUint32(20, true);
         if (numBufUp > this.maxBuffers || numBufDown > this.maxBuffers) return null;
 
         const descriptorsEnd = 24 + (numBufUp + numBufDown) * 24;
         if (descriptorsEnd > dv.byteLength) dv = await readCandidate(descriptorsEnd);
+        if (!dv) return null;
 
         const bufUp = {};
         const bufDown = {};
