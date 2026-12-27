@@ -77,7 +77,7 @@ export class Terminal {
     }
 
     write(data, type = 'output') {
-        const line = document.createElement('div');
+        const line = document.createElement('span');
         line.className = `terminal-line terminal-${type}`;
         line.textContent = data.slice(-MAX_TOTAL_CHARS);
         this.outputElement.appendChild(line);
@@ -98,9 +98,12 @@ export class Terminal {
         this.onClear();
     }
 
+    getText() {
+        return this.outputElement.textContent;
+    }
+
     saveLog() {
-        const text = this.outputElement.innerText;
-        this.onSave(text);
+        this.onSave(this.getText());
     }
 
     updateBufferInfo(info) {

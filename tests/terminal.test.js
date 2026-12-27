@@ -6,6 +6,7 @@ function setup(options) {
     vi.stubGlobal('document', { createElement: () => ({}) });
     terminal.outputElement = {
         children: [],
+        get textContent() { return this.children.map(node => node.textContent).join(''); },
         get firstChild() { return this.children[0]; },
         appendChild(node) { this.children.push(node); },
         removeChild(node) { this.children.splice(this.children.indexOf(node), 1); },
@@ -17,6 +18,17 @@ function setup(options) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('terminal retention', () => {
+    it('preserves split output lines and original newlines in the saved log', () => {
+        const onSave = vi.fn();
+        const terminal = setup({ onSave });
+        expect(terminal.getText()).toBe('');
+        terminal.write('hello ', 'output');
+        terminal.write('world\n', 'output');
+        expect(terminal.getText()).toBe('hello world\n');
+        terminal.saveLog();
+        expect(onSave).toHaveBeenCalledExactlyOnceWith('hello world\n');
+    });
+
     it('drops the oldest entries when the character cap is exceeded', () => {
         const terminal = setup();
         terminal.write('a'.repeat(100000));
