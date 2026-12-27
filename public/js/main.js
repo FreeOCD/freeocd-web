@@ -39,6 +39,7 @@ const targetManager = new TargetManager();
 const stateManager = new StateManager();
 const MAX_HEX_FILE_SIZE = 64 * 1024 * 1024;
 let parsedFirmware = null;
+let firmwareCompatibilityError = null;
 let fileSelectionGeneration = 0;
 let baseDeviceStatus = 'No device connected';
 let probeFiltersAvailable = false;
@@ -185,12 +186,13 @@ function updateStatus(status, connected = false, busy = false, operationName = n
 
 function setButtonsEnabled(enabled) {
     const currentLock = operationLock.getCurrentLock();
-    const hasTarget = dom.targetSelect.value !== '';
+    const hasTarget = targetManager.currentTarget?.id === dom.targetSelect.value;
     const hasFirmware = parsedFirmware !== null;
     const canSelect = canSelectProbe();
 
     // Flash requires both a target and a firmware file.
-    dom.btnFlash.disabled = !enabled || !canSelect || !hasTarget || !hasFirmware || currentLock !== null;
+    dom.btnFlash.disabled = !enabled || !canSelect || !hasTarget || !hasFirmware
+        || firmwareCompatibilityError !== null || currentLock !== null;
     // Recover performs a mass erase and does not consume the firmware file, so
     // it must stay available whenever a recover-capable target is selected.
     dom.btnRecover.disabled = !enabled || !canSelect || !hasTarget || currentLock !== null;
@@ -303,13 +305,28 @@ function updateStepPreview() {
 
     // Build preview for Flash operation
     let steps;
-    if (hasFile) {
+    if (firmwareCompatibilityError) {
+        steps = [firmwareCompatibilityError];
+    } else if (hasFile) {
         steps = verify ? FLASH_STEPS_VERIFY : FLASH_STEPS_NO_VERIFY;
     } else {
         steps = ['Select a firmware file to see steps'];
     }
 
     renderStepPreview(steps);
+}
+
+function revalidateFirmware() {
+    firmwareCompatibilityError = null;
+    if (!parsedFirmware || targetManager.currentTarget?.id !== dom.targetSelect.value) return;
+
+    try {
+        const handler = targetManager.createHandler(log);
+        handler.validateFirmware(parsedFirmware.data, parsedFirmware.startAddress);
+    } catch (error) {
+        firmwareCompatibilityError = `Firmware incompatible with selected target: ${error.message}`;
+        log(firmwareCompatibilityError, 'error');
+    }
 }
 
 // =============================================================================
@@ -369,7 +386,10 @@ function onDisclaimerKeyDown(event) {
 
 async function onTargetChange() {
     const targetId = dom.targetSelect.value;
+    dom.btnFlash.disabled = true;
     if (!targetId) {
+        targetManager.clearCurrentTarget();
+        revalidateFirmware();
         setButtonsEnabled(false);
         applyCapabilityGates();
         renderStepPreview(['Select a target to see steps']);
@@ -383,6 +403,7 @@ async function onTargetChange() {
         // a broken ID that would silently fail to restore on next reload.
         storage.set('freeocd_last_target', targetId);
         applyCapabilityGates();
+        revalidateFirmware();
         updateStepPreview();
         // Recover only needs a target, so enable buttons whenever no operation
         // is in progress; setButtonsEnabled() evaluates per-button prerequisites.
@@ -396,6 +417,7 @@ async function onTargetChange() {
         // next reload.
         targetManager.clearCurrentTarget();
         dom.targetSelect.value = '';
+        revalidateFirmware();
         storage.remove('freeocd_last_target');
         applyCapabilityGates();
         setButtonsEnabled(false);
@@ -405,6 +427,7 @@ async function onTargetChange() {
 
 function clearFileInfo() {
     parsedFirmware = null;
+    firmwareCompatibilityError = null;
     dom.fileName.textContent = '-';
     dom.fileHash.textContent = '-';
     dom.fileSize.textContent = '-';
@@ -436,6 +459,7 @@ function onFileChange(event) {
             dom.fileHash.textContent = hash;
             dom.fileSize.textContent = `${formatFileSize(file.size)} (${formatFileSize(firmware.size)} actual)`;
 
+            revalidateFirmware();
             updateStepPreview();
             setButtonsEnabled(true);
         } catch (error) {

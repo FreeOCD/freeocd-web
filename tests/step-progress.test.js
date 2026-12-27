@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { initStepProgress, initStepProgressUI, renderStepPreview } from '../public/js/ui/step-progress.js';
+import { activateStep, initStepProgress, initStepProgressUI, renderStepPreview, updateStepProgress } from '../public/js/ui/step-progress.js';
 
 class Element {
     constructor(tagName) {
@@ -44,6 +44,23 @@ afterEach(() => {
 });
 
 describe('Step progress rendering', () => {
+    it.each([[NaN, 0], [-10, 0], [125, 100], [Infinity, 0], [50, 50]])('renders and reports progress %s as %s', (input, expected) => {
+        const onStepUpdate = vi.fn();
+        initStepProgressUI({ elements, onStepUpdate });
+        initStepProgress(['Flash']);
+        const step = elements.stepList.children[0];
+        const [, content] = step.children;
+        const [, bar, text] = content.children;
+        const [fill] = bar.children;
+        const byId = new Map([step, fill, text].map(element => [element.id, element]));
+        globalThis.document.getElementById = id => byId.get(id);
+        activateStep(0);
+        updateStepProgress(0, input);
+        expect(fill.style.width).toBe(`${expected}%`);
+        expect(text.textContent).toMatch(new RegExp(`^${expected}%`));
+        expect(onStepUpdate).toHaveBeenLastCalledWith('Flash', expected);
+    });
+
     it('renders a label containing markup literally in the preview and live step', () => {
         const label = '<img src=x>';
         renderStepPreview(['Connect', label]);

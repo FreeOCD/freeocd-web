@@ -50,6 +50,7 @@ export class NordicHandler extends PlatformHandler {
     }
 
     validateFirmware(data, startAddress) {
+        this._getFlashControllerType();
         const flashBase = Number(this.config.flash?.address);
         const flashSize = Number(this.config.flash?.size);
         const flashEnd = flashBase + flashSize;
@@ -80,6 +81,7 @@ export class NordicHandler extends PlatformHandler {
      * @throws {Error} If mass erase fails
      */
     async recover(dap, onProgress) {
+        this._getFlashControllerType();
         this.log('Initializing DAP connection for recovery...', 'info');
 
         // Attempt mass erase
@@ -152,6 +154,7 @@ export class NordicHandler extends PlatformHandler {
      * @throws {Error} If flashing fails
      */
     async flash(dap, firmwareData, startAddress, onProgress) {
+        this._getFlashControllerType();
         this.log(`Flashing ${firmwareData.length} bytes starting at 0x${startAddress.toString(16)}...`, 'info');
 
         const proxy = getProxy(dap);
@@ -470,16 +473,22 @@ export class NordicHandler extends PlatformHandler {
     // =========================================================================
     // Internal: initialize flash controller (RRAMC or NVMC)
     // =========================================================================
+    _getFlashControllerType() {
+        const type = this.flashCtrl?.type;
+        if (type !== 'rramc' && type !== 'nvmc') {
+            throw new Error(`Unsupported flash controller type: ${type ?? '(missing)'}`);
+        }
+        return type;
+    }
+
     async _initFlashController(dap, transport) {
-        const type = this.flashCtrl.type;
+        const type = this._getFlashControllerType();
         const base = parseInt(this.flashCtrl.base, 16);
 
         if (type === 'rramc') {
             await this._initRRAMC(dap, transport, base);
-        } else if (type === 'nvmc') {
-            await this._initNVMC(dap, transport, base);
         } else {
-            this.log(`Unknown flash controller type: ${type}`, 'warning');
+            await this._initNVMC(dap, transport, base);
         }
     }
 
@@ -569,13 +578,16 @@ export class NordicHandler extends PlatformHandler {
                 retries++;
             }
 
-            if ((ready & 0x1) === 1) {
-                this.log('NVMC write mode enabled', 'success');
-            } else {
-                this.log('Warning: NVMC not ready after timeout', 'warning');
+            if ((ready & 0x1) === 0) {
+                throw new Error('NVMC not ready after timeout');
             }
+            const config = await dap.readMem32(NVMC_CONFIG);
+            if ((config & 0x3) !== NVMC_CONFIG_WEN) {
+                throw new Error('NVMC CONFIG did not confirm WEN (write enable)');
+            }
+            this.log('NVMC write mode enabled', 'success');
         } catch (error) {
-            this.log(`NVMC configuration error: ${error.message}`, 'warning');
+            throw new Error(`NVMC configuration error: ${error.message}`, { cause: error });
         }
     }
 }

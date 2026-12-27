@@ -158,6 +158,11 @@ jobs:
           cd public
           zip -r "../freeocd-web-${RELEASE_LABEL}.zip" .
 
+      - name: Verify release archive contents
+        env:
+          RELEASE_LABEL: ${{ needs.validate.outputs.label }}
+        run: bash .github/scripts/verify_release_archive.sh "freeocd-web-${RELEASE_LABEL}.zip"
+
       - name: Generate checksums
         run: |
           sha256sum freeocd-web-*.zip > checksums-sha256.txt

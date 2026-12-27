@@ -136,20 +136,21 @@ export function activateStep(index) {
  * @param {string} [text] - Optional text overriding the default percentage
  */
 export function updateStepProgress(index, percent, text) {
+    const progress = Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : 0;
     const fill = document.getElementById(`step-fill-${index}`);
     const textEl = document.getElementById(`step-text-${index}`);
-    if (fill) fill.style.width = `${percent}%`;
+    if (fill) fill.style.width = `${progress}%`;
 
-    let displayText = text || `${Math.round(percent)}%`;
+    let displayText = text || `${Math.round(progress)}%`;
 
     const startTime = stepStartTimes[index] || operationStartTime;
-    if (startTime && percent > 0) {
+    if (startTime && progress > 0) {
         const elapsed = (Date.now() - startTime) / 1000;
         displayText += ` (${formatTime(elapsed)} elapsed`;
 
         // Show remaining time only after 1s to avoid wild estimates
         if (elapsed >= 1) {
-            const remaining = (elapsed / percent) * (100 - percent);
+            const remaining = (elapsed / progress) * (100 - progress);
             if (remaining > 0) {
                 displayText += `, ~${formatTime(remaining)} remaining`;
             }
@@ -160,7 +161,7 @@ export function updateStepProgress(index, percent, text) {
     if (textEl) textEl.textContent = displayText;
 
     if (index === currentStepIndex && index < currentSteps.length) {
-        onActiveStep(currentSteps[index], percent);
+        onActiveStep(currentSteps[index], progress);
     }
 }
 
